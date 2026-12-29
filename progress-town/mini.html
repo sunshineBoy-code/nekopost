@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>进度小镇 · 迷你模式</title>
+    <link rel="stylesheet" href="/src/styles/mini.css" />
+  </head>
+  <body>
+    <div class="mini-wrap">
+      <!-- Sprouting miniature pixel rooftop garden -->
+      <div class="rooftop" data-tauri-drag-region>
+        <div id="roof-buildings" class="roof-buildings"></div>
+        <div class="roof-grass"></div>
+      </div>
+
+      <!-- Compact cream rounded widget card -->
+      <div class="mini-card">
+        <button id="btn-expand" class="expand-btn" title="展开主窗口">↗ 展开</button>
+        <div id="mini-rows" class="mini-rows"></div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/mini.ts"></script>
+  </body>
+</html>

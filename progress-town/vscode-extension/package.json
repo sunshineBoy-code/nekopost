@@ -1,0 +1,25 @@
+{
+  "name": "progress-town-vscode",
+  "displayName": "进度小镇 · VS Code 伴侣",
+  "description": "将 VS Code 生成/构建任务实时推送到桌面端「进度小镇」",
+  "version": "0.2.0",
+  "publisher": "progress-town",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Other"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "进度小镇",
+      "properties": {
+        "progressTown.port": {
+          "type": "number",
+          "default": 47821,
+          "description": "进度小镇桌面端本地 HTTP 端口"
+        }
+      }
+    }
+  }
+}
