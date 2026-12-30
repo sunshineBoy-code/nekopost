@@ -117,39 +117,7 @@ pub fn check_for_updates(custom_url: &str) -> Result<UpdateInfo, String> {
         .and_then(|v| v.as_str())
         .map(|s| s.chars().take(10).collect::<String>());
 
-    let mut download_url = json
-        .get("downloadUrl")
-        .or_else(|| json.get("url"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
-    if download_url.is_none() {
-        if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
-            // Prefer NSIS setup .exe, then any .exe / .msi
-            let find_asset = |predicate: &dyn Fn(&str) -> bool| -> Option<String> {
-                assets.iter().find_map(|a| {
-                    let name = a.get("name")?.as_str()?.to_lowercase();
-                    if predicate(&name) {
-                        a.get("browser_download_url")?
-                            .as_str()
-                            .map(|s| s.to_string())
-                    } else {
-                        None
-                    }
-                })
-            };
-            download_url = find_asset(&|n| n.ends_with(".exe") && n.contains("setup"))
-                .or_else(|| find_asset(&|n| n.ends_with(".exe")))
-                .or_else(|| find_asset(&|n| n.ends_with(".msi")));
-        }
-    }
-
-    if download_url.is_none() {
-        download_url = json
-            .get("html_url")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-    }
+    let download_url = extract_download_url(&json);
 
     Ok(UpdateInfo {
         current_version: APP_VERSION.to_string(),
@@ -160,6 +128,56 @@ pub fn check_for_updates(custom_url: &str) -> Result<UpdateInfo, String> {
         download_url,
         published_at,
     })
+}
+
+fn extract_download_url(json: &Value) -> Option<String> {
+    // 1. Custom latest.json explicit downloadUrl
+    if let Some(url) = json.get("downloadUrl").and_then(|v| v.as_str()) {
+        if !url.trim().is_empty() {
+            return Some(url.to_string());
+        }
+    }
+
+    // 2. GitHub Releases API assets (prefer NSIS setup .exe, then any .exe, then .msi)
+    if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
+        let find_asset = |predicate: &dyn Fn(&str) -> bool| -> Option<String> {
+            assets.iter().find_map(|a| {
+                let name = a.get("name")?.as_str()?.to_lowercase();
+                let label = a
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                if predicate(&name) || predicate(&label) {
+                    a.get("browser_download_url")?
+                        .as_str()
+                        .map(|s| s.to_string())
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(u) = find_asset(&|n| n.ends_with(".exe") && n.contains("setup"))
+            .or_else(|| find_asset(&|n| n.ends_with(".exe")))
+            .or_else(|| find_asset(&|n| n.ends_with(".msi")))
+        {
+            return Some(u);
+        }
+    }
+
+    // 3. Custom latest.json `url` ONLY if this is NOT a GitHub Releases API payload
+    if json.get("tag_name").is_none() {
+        if let Some(url) = json.get("url").and_then(|v| v.as_str()) {
+            if !url.trim().is_empty() {
+                return Some(url.to_string());
+            }
+        }
+    }
+
+    // 4. Fallback to GitHub Release web page (never the raw api.github.com JSON url)
+    json.get("html_url")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
 }
 
 pub fn download_and_install_update(app: AppHandle, download_url: &str) -> Result<String, String> {
@@ -248,5 +266,28 @@ mod tests {
         assert!(!is_newer_version("0.0.2", "0.0.2"));
         assert!(!is_newer_version("0.0.2", "0.0.1"));
         assert!(!is_newer_version("1.0.0", "0.9.9"));
+    }
+
+    #[test]
+    fn test_github_release_picks_setup_asset_not_api_url() {
+        let gh_json: Value = serde_json::json!({
+            "url": "https://api.github.com/repos/sunshineBoy-code/nekopost/releases/503492845",
+            "html_url": "https://github.com/sunshineBoy-code/nekopost/releases/tag/v0.0.2",
+            "tag_name": "v0.0.2",
+            "assets": [
+                {
+                    "name": "NekoPost_v0.0.2_portable.exe",
+                    "browser_download_url": "https://github.com/sunshineBoy-code/nekopost/releases/download/v0.0.2/NekoPost_v0.0.2_portable.exe"
+                },
+                {
+                    "name": "NekoPost_v0.0.2_x64-setup.exe",
+                    "browser_download_url": "https://github.com/sunshineBoy-code/nekopost/releases/download/v0.0.2/NekoPost_v0.0.2_x64-setup.exe"
+                }
+            ]
+        });
+        assert_eq!(
+            extract_download_url(&gh_json).as_deref(),
+            Some("https://github.com/sunshineBoy-code/nekopost/releases/download/v0.0.2/NekoPost_v0.0.2_x64-setup.exe")
+        );
     }
 }

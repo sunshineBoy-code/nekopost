@@ -52,10 +52,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
-          Copy-Item "nekopost/src-tauri/target/release/bundle/nsis/*-setup.exe" "dist-release/" -Force
-          Copy-Item "nekopost/src-tauri/target/release/nekopost.exe" "dist-release/码猫驿站.exe" -Force
-
           $tag = "${{ github.ref_name }}"
+          Copy-Item "nekopost/src-tauri/target/release/bundle/nsis/*-setup.exe" "dist-release/NekoPost_${tag}_x64-setup.exe" -Force
+          Copy-Item "nekopost/src-tauri/target/release/nekopost.exe" "dist-release/NekoPost_${tag}_portable.exe" -Force
+
           $changelog = Get-Content "CHANGELOG.md" -Raw -Encoding UTF8
           $pattern = "(?ms)^## \[$([regex]::Escape($tag))\].*?(?=^## \[|\z)"
           if ($changelog -match $pattern) {
@@ -74,5 +74,5 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            dist-release/*-setup.exe
-            dist-release/码猫驿站.exe
+            dist-release/NekoPost_*_x64-setup.exe
+            dist-release/NekoPost_*_portable.exe
