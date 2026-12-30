@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: 20
           cache: "pnpm"
-          cache-dependency-path: progress-town/pnpm-lock.yaml
+          cache-dependency-path: nekopost/pnpm-lock.yaml
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -34,22 +34,26 @@ jobs:
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: progress-town/src-tauri -> target
+          workspaces: nekopost/src-tauri -> target
 
       - name: Install frontend dependencies
-        working-directory: progress-town
+        working-directory: nekopost
         run: pnpm install --frozen-lockfile
 
+      - name: Run Rust unit tests
+        working-directory: nekopost/src-tauri
+        run: cargo test --lib
+
       - name: Build Tauri NSIS installer
-        working-directory: progress-town
+        working-directory: nekopost
         run: pnpm tauri build --bundles nsis
 
       - name: Prepare release assets and Chinese changelog
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
-          Copy-Item "progress-town/src-tauri/target/release/bundle/nsis/*-setup.exe" "dist-release/" -Force
-          Copy-Item "progress-town/src-tauri/target/release/progress-town.exe" "dist-release/码猫驿站.exe" -Force
+          Copy-Item "nekopost/src-tauri/target/release/bundle/nsis/*-setup.exe" "dist-release/" -Force
+          Copy-Item "nekopost/src-tauri/target/release/nekopost.exe" "dist-release/码猫驿站.exe" -Force
 
           $tag = "${{ github.ref_name }}"
           $changelog = Get-Content "CHANGELOG.md" -Raw -Encoding UTF8

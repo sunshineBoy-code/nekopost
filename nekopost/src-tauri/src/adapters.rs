@@ -110,7 +110,7 @@ pub fn send_windows_toast_async(title: String, body: String) {
                  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
                  $xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>'); \
                  $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
-                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('com.progresstown.desktop').Show($toast);",
+                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('com.nekopost.desktop').Show($toast);",
                 t, b
             );
             let _ = Command::new("powershell.exe")
@@ -515,7 +515,7 @@ fn start_local_http_server(app: AppHandle, state: Arc<AppState>) {
             let (status, body) = match (method.as_str(), url.as_str()) {
                 ("GET", "/health") => (
                     200,
-                    r#"{"ok":true,"app":"progress-town","mode":"ide"}"#.to_string(),
+                    r#"{"ok":true,"app":"nekopost","mode":"vscode"}"#.to_string(),
                 ),
                 ("GET", "/api/snapshot") => {
                     let snap = state.snapshot();

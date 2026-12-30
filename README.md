@@ -4,7 +4,7 @@
   <p>专为 <strong>VS Code</strong> 打造的 Windows 16-bit 像素风开发进度伴侣</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-v0.0.1-23825c?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v0.0.2-23825c?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/platform-Windows-2b8ae2?style=flat-square" alt="Platform" />
     <img src="https://img.shields.io/badge/Tauri-v2%20%2B%20Rust-d63f6e?style=flat-square" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/license-MIT-c59310?style=flat-square" alt="License" />
@@ -40,14 +40,16 @@
 nekopost/
 ├── .github/
 │   ├── ISSUE_TEMPLATE/         # 中文 Bug 反馈与功能建议模板
-│   └── workflows/release.yml   # Windows 自动构建与 Release 发布流水线
+│   └── workflows/
+│       ├── ci.yml              # 自动化构建与单元测试门禁
+│       └── release.yml         # Windows 自动构建与 Release 发布流水线
 ├── docs/
-│   ├── assets/                 # LOGO 与 v0.0.1 预览图
+│   ├── assets/                 # LOGO 与预览图
 │   └── archive/                # 早期概念设计图与提示词归档
-├── progress-town/              # Tauri v2 桌面端源码
+├── nekopost/                   # Tauri v2 桌面端源码
 │   ├── src/                    # TypeScript + CSS 前端（主界面与迷你模式）
-│   ├── src-tauri/              # Rust 状态引擎、零配置进程检测、自动更新
-│   └── vscode-extension/       # 零依赖 VS Code 伴侣扩展（已内嵌支持一键安装）
+│   ├── src-tauri/              # Rust 状态引擎、零配置进程检测、全局快捷键与自动更新
+│   └── vscode-extension/       # 零依赖 VS Code 伴侣扩展（已内嵌支持一键安装与自动升级）
 ├── CHANGELOG.md                # 中文更新日志
 ├── LICENSE                     # MIT 开源协议
 └── README.md
@@ -61,7 +63,7 @@ nekopost/
 ### 本地开发
 
 ```bash
-cd progress-town
+cd nekopost
 pnpm install
 pnpm tauri dev
 ```

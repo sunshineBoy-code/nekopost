@@ -1,12 +1,12 @@
 [package]
-name = "progress-town"
-version = "0.0.1"
-description = "码猫驿站 - VS Code & IntelliJ IDEA 像素风任务进度伴侣"
-authors = ["Progress Town"]
+name = "nekopost"
+version = "0.0.2"
+description = "码猫驿站 (NekoPost) - 专为 VS Code 打造的 16-bit 像素风开发进度伴侣"
+authors = ["NekoPost"]
 edition = "2021"
 
 [lib]
-name = "progress_town_lib"
+name = "nekopost_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -25,4 +25,5 @@ windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_System_Power",
   "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse",
 ] }

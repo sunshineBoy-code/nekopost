@@ -1,11 +1,9 @@
 # Dependencies & Build Outputs
 node_modules/
 dist/
-progress-town/node_modules/
-progress-town/dist/
-progress-town/src-tauri/target/
-progress-town/idea-plugin/build/
-progress-town/idea-plugin/.gradle/
+nekopost/node_modules/
+nekopost/dist/
+nekopost/src-tauri/target/
 release/
 
 # OS & Editor files

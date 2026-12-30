@@ -235,3 +235,18 @@ pub fn download_and_install_update(app: AppHandle, download_url: &str) -> Result
 
     Ok("安装包已下载并启动，软件将自动退出以完成更新".to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_semver_comparison() {
+        assert!(is_newer_version("0.0.1", "0.0.2"));
+        assert!(is_newer_version("0.0.1", "v0.1.0"));
+        assert!(is_newer_version("0.9.9", "1.0.0"));
+        assert!(!is_newer_version("0.0.2", "0.0.2"));
+        assert!(!is_newer_version("0.0.2", "0.0.1"));
+        assert!(!is_newer_version("1.0.0", "0.9.9"));
+    }
+}

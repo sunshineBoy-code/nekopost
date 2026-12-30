@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub const API_PORT: u16 = 47821;
-pub const APP_VERSION: &str = "0.0.1";
+pub const APP_VERSION: &str = "0.0.2";
 const TASK_TTL_SECS: i64 = 30 * 60;
 const IDE_HEARTBEAT_TTL_SECS: i64 = 90;
 const MAX_HISTORY_ENTRIES: usize = 20;
@@ -52,11 +52,20 @@ fn now_hm() -> String {
 
 fn default_storage_path() -> PathBuf {
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        let dir = PathBuf::from(local_app_data).join("progress-town");
+        let base = PathBuf::from(local_app_data);
+        let dir = base.join("nekopost");
         let _ = fs::create_dir_all(&dir);
-        return dir.join("state.json");
+        let new_path = dir.join("state.json");
+        // Seamless one-time migration from legacy progress-town data dir
+        if !new_path.exists() {
+            let legacy = base.join("progress-town").join("state.json");
+            if legacy.exists() {
+                let _ = fs::copy(&legacy, &new_path);
+            }
+        }
+        return new_path;
     }
-    PathBuf::from("progress-town-state.json")
+    PathBuf::from("nekopost-state.json")
 }
 
 impl AppState {
@@ -199,6 +208,14 @@ impl AppState {
         if let Ok(mut state) = self.inner.lock() {
             state.settings.mini_x = Some(x);
             state.settings.mini_y = Some(y);
+            Self::persist_locked(&state);
+        }
+    }
+
+    pub fn clear_mini_position(&self) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.settings.mini_x = None;
+            state.settings.mini_y = None;
             Self::persist_locked(&state);
         }
     }
@@ -548,5 +565,94 @@ impl AppState {
             api_port: API_PORT,
             version: APP_VERSION.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn new_temp_state() -> AppState {
+        let storage_path = std::env::temp_dir().join(format!(
+            "nekopost-test-{}.json",
+            Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        AppState {
+            inner: Mutex::new(InnerState {
+                real_tasks: HashMap::new(),
+                counted_terminal_ids: HashSet::new(),
+                ide_heartbeats: HashMap::new(),
+                settings: AppSettings::default(),
+                stats: SystemStats::default(),
+                date: today_str(),
+                completed_today: 0,
+                failed_today: 0,
+                total_duration_secs: 0,
+                history_today: Vec::new(),
+                storage_path,
+            }),
+        }
+    }
+
+    #[test]
+    fn test_repeat_task_completion_counts_twice() {
+        let st = new_temp_state();
+        let make = |status: TaskStatus| TaskInput {
+            id: "vscode:task:build".to_string(),
+            category: TaskCategory::Build,
+            source_app: "VS Code".to_string(),
+            project: Some("demo".to_string()),
+            title: "pnpm build".to_string(),
+            detail: None,
+            status,
+            progress: None,
+            started_at: None,
+        };
+
+        assert!(st.upsert_real_task(make(TaskStatus::Running)).is_none());
+        let ev1 = st.upsert_real_task(make(TaskStatus::Done)).expect("first done");
+        assert!(!ev1.failed);
+        assert_eq!(st.snapshot().completed_today, 1);
+
+        // Re-running the same task ID should clear counted flag and count a second completion
+        assert!(st.upsert_real_task(make(TaskStatus::Running)).is_none());
+        let ev2 = st.upsert_real_task(make(TaskStatus::Done)).expect("second done");
+        assert!(!ev2.failed);
+        assert_eq!(st.snapshot().completed_today, 2);
+        assert_eq!(st.snapshot().today_report.history.len(), 2);
+    }
+
+    #[test]
+    fn test_new_running_task_clears_previous_done_when_auto_dismiss_zero() {
+        let st = new_temp_state();
+        let done_task = TaskInput {
+            id: "vscode:task:1".to_string(),
+            category: TaskCategory::Build,
+            source_app: "VS Code".to_string(),
+            project: None,
+            title: "build 1".to_string(),
+            detail: None,
+            status: TaskStatus::Done,
+            progress: Some(100.0),
+            started_at: None,
+        };
+        st.upsert_real_task(done_task);
+        assert_eq!(st.snapshot().tasks.len(), 1);
+
+        let new_running = TaskInput {
+            id: "vscode:task:2".to_string(),
+            category: TaskCategory::Test,
+            source_app: "VS Code".to_string(),
+            project: None,
+            title: "test 2".to_string(),
+            detail: None,
+            status: TaskStatus::Running,
+            progress: None,
+            started_at: None,
+        };
+        st.upsert_real_task(new_running);
+        let snap = st.snapshot();
+        assert_eq!(snap.tasks.len(), 1);
+        assert_eq!(snap.tasks[0].id, "vscode:task:2");
     }
 }
