@@ -326,6 +326,14 @@ fn hide_to_tray(app: AppHandle) {
 }
 
 #[tauri::command]
+fn notify_pomodoro_done(mins: u32) {
+    adapters::send_windows_toast_async(
+        format!("🍅 码猫驿站 · {} 分钟专注完成！", mins),
+        "起身喝口水、看看远处放松 1 分钟吧～".to_string(),
+    );
+}
+
+#[tauri::command]
 fn focus_vscode_window() -> bool {
     #[cfg(windows)]
     {
@@ -548,6 +556,7 @@ pub fn run() {
             toggle_maximize_main,
             hide_to_tray,
             focus_vscode_window,
+            notify_pomodoro_done,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 进度小镇");

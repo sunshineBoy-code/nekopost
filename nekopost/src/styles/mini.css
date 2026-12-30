@@ -29,6 +29,20 @@ body {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  opacity: var(--mini-opacity, 1);
+  transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mini-wrap:hover {
+  opacity: 1;
+}
+
+.mini-wrap.auto-hide {
+  transform: translateX(62%);
+}
+
+.mini-wrap.auto-hide:hover {
+  transform: translateX(0);
 }
 
 /* Rooftop pixel garden sprouting from top edge */

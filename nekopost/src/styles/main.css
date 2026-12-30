@@ -184,6 +184,65 @@ body {
   opacity: 1;
 }
 
+.village.sunset .village-bg-day {
+  filter: sepia(0.26) saturate(1.25) brightness(0.92) hue-rotate(-14deg);
+}
+
+/* Pixel Dynamic Weather Particles */
+.weather-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 2;
+}
+
+.weather-layer span {
+  position: absolute;
+  top: -16px;
+  display: block;
+}
+
+.weather-rain span {
+  width: 2px;
+  height: 13px;
+  background: rgba(196, 232, 255, 0.8);
+  animation: weather-rain-fall linear infinite;
+}
+
+.weather-snow span {
+  width: 5px;
+  height: 5px;
+  background: #ffffff;
+  box-shadow: 0 0 3px rgba(255, 255, 255, 0.8);
+  animation: weather-snow-fall linear infinite;
+}
+
+.weather-sakura span {
+  width: 6px;
+  height: 5px;
+  background: #ffb3c6;
+  border-radius: 3px 0 3px 0;
+  animation: weather-sakura-fall linear infinite;
+}
+
+@keyframes weather-rain-fall {
+  from { transform: translate(0, 0); opacity: 0.85; }
+  to { transform: translate(-28px, 680px); opacity: 0.2; }
+}
+
+@keyframes weather-snow-fall {
+  0% { transform: translate(0, 0); opacity: 0.95; }
+  50% { transform: translate(18px, 340px); }
+  100% { transform: translate(-12px, 680px); opacity: 0.3; }
+}
+
+@keyframes weather-sakura-fall {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 0.95; }
+  50% { transform: translate(32px, 340px) rotate(160deg); }
+  100% { transform: translate(-18px, 680px) rotate(320deg); opacity: 0.25; }
+}
+
 /* ===== Terraces & Race Lanes ===== */
 .terraces {
   position: relative;
@@ -328,6 +387,14 @@ body {
 
 .ide-badge.ij {
   background: linear-gradient(135deg, #d63f6e 0%, #f27b35 100%);
+}
+
+.ide-badge.gh {
+  background: #24292f;
+}
+
+.ide-badge.ai {
+  background: linear-gradient(135deg, #6d4aff 0%, #a855f7 100%);
 }
 
 .plaque-source {
@@ -1370,5 +1437,88 @@ input[role="switch"]:checked::after {
   font-size: 11.5px;
   font-weight: 600;
   color: #385247;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Pomodoro button active state */
+.pomodoro-btn.active {
+  background: #fdeae6;
+  border-color: #e68a78;
+  color: #b83724;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Weekly Report Tabs & 7-Day Chart */
+.report-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.report-tab {
+  flex: 1;
+  padding: 6px 10px;
+  border: 1px solid #d7d0bc;
+  border-radius: 8px;
+  background: #f5f1e4;
+  color: #496056;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.report-tab.active {
+  background: #23825c;
+  border-color: #23825c;
+  color: #ffffff;
+}
+
+.week-chart {
+  margin-top: 14px;
+  padding: 14px 10px 10px;
+  background: #f7f3e7;
+  border: 1px solid #e2dcc9;
+  border-radius: 10px;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 8px;
+  align-items: end;
+}
+
+.week-bar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.week-bar-num {
+  font-size: 11px;
+  font-weight: 800;
+  color: #28463a;
+}
+
+.week-bar-track {
+  width: 24px;
+  height: 92px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.week-bar-fill {
+  width: 100%;
+  border-radius: 5px 5px 2px 2px;
+  background: linear-gradient(180deg, #44a4f5 0%, #2b8ae2 100%);
+  transition: height 0.35s ease;
+}
+
+.week-bar-fill.zero {
+  background: #dcd5c1;
+}
+
+.week-bar-date {
+  font-size: 10.5px;
+  color: #6b8076;
   font-variant-numeric: tabular-nums;
 }

@@ -180,6 +180,8 @@ fn start_system_and_ide_worker(app: AppHandle, state: Arc<AppState>) {
     thread::spawn(move || {
         let mut sys = System::new();
         let mut first_seen: HashMap<u32, i64> = HashMap::new();
+        let mut tracked_ci_runs: HashSet<String> = HashSet::new();
+        let mut tick_count: u64 = 0;
         let proc_refresh = ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet);
 
         loop {
@@ -195,17 +197,135 @@ fn start_system_and_ide_worker(app: AppHandle, state: Arc<AppState>) {
                 .clamp(0.0, 100.0) as u32;
             state.update_stats(cpu, mem);
 
-            // Detect VS Code & IntelliJ IDEA online status + active build/test/deps subprocesses
+            // Detect VS Code online status + active build/test/deps subprocesses
             let detected = scan_ide_processes(&sys, &state, &mut first_seen);
             for ev in state.sync_proc_tasks(detected) {
                 handle_completion_event(&app, &state, ev);
             }
 
+            // Poll GitHub Actions every 16 seconds when a repository is configured
+            if tick_count % 8 == 0 {
+                let (repo, token) = state.github_config();
+                if !repo.trim().is_empty() {
+                    poll_github_actions(&app, &state, repo.trim(), token.trim(), &mut tracked_ci_runs);
+                } else {
+                    tracked_ci_runs.clear();
+                }
+            }
+
+            tick_count = tick_count.wrapping_add(1);
             state.maintenance_tick();
             emit_snapshot(&app, &state);
             thread::sleep(Duration::from_secs(2));
         }
     });
+}
+
+fn poll_github_actions(
+    app: &AppHandle,
+    state: &AppState,
+    repo: &str,
+    token: &str,
+    tracked_runs: &mut HashSet<String>,
+) {
+    let url = format!(
+        "https://api.github.com/repos/{}/actions/runs?per_page=3",
+        repo
+    );
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-sSL",
+        "-m",
+        "8",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "User-Agent: NekoPost-CI",
+    ]);
+    if !token.is_empty() {
+        cmd.args(["-H", &format!("Authorization: Bearer {}", token)]);
+    }
+    cmd.arg(&url);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let Ok(out) = cmd.output() else { return };
+    if !out.status.success() {
+        return;
+    }
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return;
+    };
+    let Some(runs) = json.get("workflow_runs").and_then(|v| v.as_array()) else {
+        return;
+    };
+
+    for run in runs {
+        let Some(run_id) = run.get("id").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let task_id = format!("ci:gh:{}", run_id);
+        let status_str = run.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        let conclusion = run
+            .get("conclusion")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let wf_name = run
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("GitHub Actions");
+        let branch = run
+            .get("head_branch")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+
+        if status_str == "queued" || status_str == "in_progress" {
+            tracked_runs.insert(task_id.clone());
+            let detail = if status_str == "queued" {
+                format!("排队中 · {}", branch)
+            } else {
+                format!("云端构建中 · {}", branch)
+            };
+            let _ = state.upsert_real_task(TaskInput {
+                id: task_id,
+                category: TaskCategory::Build,
+                source_app: "GitHub Actions".to_string(),
+                project: Some(repo.split('/').last().unwrap_or(repo).to_string()),
+                title: wf_name.to_string(),
+                detail: Some(detail),
+                status: TaskStatus::Running,
+                progress: None,
+                started_at: None,
+            });
+        } else if status_str == "completed" && tracked_runs.remove(&task_id) {
+            let ok = conclusion == "success";
+            let detail = if ok {
+                format!("CI 通过 · {}", branch)
+            } else {
+                format!("CI {} · {}", conclusion, branch)
+            };
+            if let Some(ev) = state.upsert_real_task(TaskInput {
+                id: task_id,
+                category: TaskCategory::Build,
+                source_app: "GitHub Actions".to_string(),
+                project: Some(repo.split('/').last().unwrap_or(repo).to_string()),
+                title: wf_name.to_string(),
+                detail: Some(detail),
+                status: if ok {
+                    TaskStatus::Done
+                } else {
+                    TaskStatus::Failed
+                },
+                progress: if ok { Some(100.0) } else { None },
+                started_at: None,
+            }) {
+                handle_completion_event(app, state, ev);
+            }
+        }
+    }
 }
 
 fn identify_ide_exe(exe_lower: &str) -> Option<&'static str> {
@@ -524,6 +644,85 @@ fn start_local_http_server(app: AppHandle, state: Arc<AppState>) {
                         serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string()),
                     )
                 }
+                ("GET", path) if path.starts_with("/api/start") => {
+                    let q = parse_query(path);
+                    let id = q
+                        .get("id")
+                        .cloned()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "cli:hook".to_string());
+                    let title = q
+                        .get("title")
+                        .cloned()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "AI / 终端任务".to_string());
+                    let source_app = q
+                        .get("source")
+                        .cloned()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "AI / CLI".to_string());
+                    let project = q.get("project").cloned().filter(|s| !s.is_empty());
+                    let detail = q.get("detail").cloned().filter(|s| !s.is_empty());
+                    let category = match q.get("category").map(|s| s.as_str()) {
+                        Some("build") => TaskCategory::Build,
+                        Some("test") => TaskCategory::Test,
+                        Some("deps") => TaskCategory::Deps,
+                        Some("index") => TaskCategory::Index,
+                        _ => TaskCategory::Run,
+                    };
+                    let _ = state.upsert_real_task(TaskInput {
+                        id,
+                        category,
+                        source_app,
+                        project,
+                        title,
+                        detail,
+                        status: TaskStatus::Running,
+                        progress: None,
+                        started_at: None,
+                    });
+                    emit_snapshot(&app, &state);
+                    (200, r#"{"ok":true}"#.to_string())
+                }
+                ("GET", path) if path.starts_with("/api/done") => {
+                    let q = parse_query(path);
+                    let id = q
+                        .get("id")
+                        .cloned()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "cli:hook".to_string());
+                    let failed = q.get("status").map(|s| s == "failed").unwrap_or(false);
+                    let title = q
+                        .get("title")
+                        .cloned()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "AI / 终端任务".to_string());
+                    let source_app = q
+                        .get("source")
+                        .cloned()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "AI / CLI".to_string());
+                    let detail = q.get("detail").cloned().filter(|s| !s.is_empty());
+                    if let Some(ev) = state.upsert_real_task(TaskInput {
+                        id,
+                        category: TaskCategory::Run,
+                        source_app,
+                        project: q.get("project").cloned().filter(|s| !s.is_empty()),
+                        title,
+                        detail,
+                        status: if failed {
+                            TaskStatus::Failed
+                        } else {
+                            TaskStatus::Done
+                        },
+                        progress: if failed { None } else { Some(100.0) },
+                        started_at: None,
+                    }) {
+                        handle_completion_event(&app, &state, ev);
+                    }
+                    emit_snapshot(&app, &state);
+                    (200, r#"{"ok":true}"#.to_string())
+                }
                 ("POST", "/api/task") => {
                     let mut raw = String::new();
                     let _ = req.as_reader().read_to_string(&mut raw);
@@ -589,6 +788,19 @@ fn start_local_http_server(app: AppHandle, state: Arc<AppState>) {
             let _ = req.respond(resp);
         }
     });
+}
+
+fn parse_query(url: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some((_, qs)) = url.split_once('?') else {
+        return map;
+    };
+    for pair in qs.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            map.insert(percent_decode(k), percent_decode(v));
+        }
+    }
+    map
 }
 
 fn percent_decode(input: &str) -> String {

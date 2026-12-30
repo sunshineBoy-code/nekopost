@@ -118,6 +118,22 @@ fn default_update_url() -> String {
     "https://api.github.com/repos/sunshineBoy-code/nekopost/releases/latest".to_string()
 }
 
+fn default_mini_opacity() -> u8 {
+    100
+}
+
+fn default_time_theme() -> String {
+    "auto_done".to_string()
+}
+
+fn default_weather() -> String {
+    "none".to_string()
+}
+
+fn default_pomodoro_mins() -> u32 {
+    25
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -147,6 +163,20 @@ pub struct AppSettings {
     pub mini_y: Option<i32>,
     #[serde(default)]
     pub category_runners: HashMap<String, String>,
+    #[serde(default)]
+    pub github_repo: String,
+    #[serde(default)]
+    pub github_token: String,
+    #[serde(default = "default_mini_opacity")]
+    pub mini_opacity: u8,
+    #[serde(default)]
+    pub mini_auto_hide: bool,
+    #[serde(default = "default_time_theme")]
+    pub time_theme: String,
+    #[serde(default = "default_weather")]
+    pub weather: String,
+    #[serde(default = "default_pomodoro_mins")]
+    pub pomodoro_mins: u32,
 }
 
 impl Default for AppSettings {
@@ -175,6 +205,13 @@ impl Default for AppSettings {
             mini_x: None,
             mini_y: None,
             category_runners: HashMap::new(),
+            github_repo: String::new(),
+            github_token: String::new(),
+            mini_opacity: default_mini_opacity(),
+            mini_auto_hide: false,
+            time_theme: default_time_theme(),
+            weather: default_weather(),
+            pomodoro_mins: default_pomodoro_mins(),
         }
     }
 }
@@ -203,6 +240,24 @@ pub struct TodayReport {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct DailySummary {
+    pub date: String,
+    pub completed: u32,
+    pub failed: u32,
+    pub total_duration_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyReport {
+    pub days: Vec<DailySummary>,
+    pub total_completed: u32,
+    pub total_failed: u32,
+    pub total_duration_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct SystemStats {
     pub cpu_percent: u32,
     pub mem_percent: u32,
@@ -216,6 +271,7 @@ pub struct AppSnapshot {
     pub stats: SystemStats,
     pub completed_today: u32,
     pub today_report: TodayReport,
+    pub weekly_report: WeeklyReport,
     pub connected_ides: Vec<ConnectedIde>,
     pub api_port: u16,
     pub version: String,
@@ -233,6 +289,8 @@ pub struct PersistedData {
     pub total_duration_secs: u64,
     #[serde(default)]
     pub history_today: Vec<TaskHistoryEntry>,
+    #[serde(default)]
+    pub daily_summaries: Vec<DailySummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

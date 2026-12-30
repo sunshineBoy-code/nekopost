@@ -31,6 +31,11 @@ let sleepTimer: number | null = null;
 let sleepRemaining = 60;
 let settingsListsInitialized = false;
 let pendingDownloadUrl: string | null = null;
+let pomodoroTimer: number | null = null;
+let pomodoroRemaining = 0;
+let pomodoroTotalMins = 25;
+let lastRenderedWeather = "";
+let reportMode: "today" | "weekly" = "today";
 
 const $ = <T extends HTMLElement>(sel: string) =>
   document.querySelector<T>(sel)!;
@@ -87,12 +92,99 @@ function startSleepCountdown() {
   }, 1000);
 }
 
+function applySceneThemeAndWeather(snap: AppSnapshot, allDone: boolean) {
+  const village = $("#village");
+  const mode = snap.settings.timeTheme || "auto_done";
+  const hour = new Date().getHours();
+  let isNight = false;
+  let isSunset = false;
+
+  if (mode === "night") {
+    isNight = true;
+  } else if (mode === "day") {
+    isNight = false;
+  } else if (mode === "real_clock") {
+    isNight = hour >= 19 || hour < 6;
+    isSunset = hour >= 17 && hour < 19;
+  } else {
+    isNight = allDone;
+  }
+
+  village.classList.toggle("night", isNight);
+  village.classList.toggle("sunset", isSunset);
+
+  const weather = snap.settings.weather || "none";
+  if (lastRenderedWeather !== weather) {
+    lastRenderedWeather = weather;
+    const layer = $("#weather-layer");
+    layer.className = `weather-layer weather-${weather}`;
+    if (weather === "none") {
+      layer.innerHTML = "";
+    } else {
+      const count = weather === "rain" ? 24 : 18;
+      layer.innerHTML = Array.from({ length: count }, (_, i) => {
+        const left = ((i * 37 + 11) % 96) + 2;
+        const delay = ((i * 0.43) % 4.5).toFixed(2);
+        const dur =
+          weather === "rain"
+            ? (0.9 + (i % 5) * 0.14).toFixed(2)
+            : (4.2 + (i % 6) * 0.7).toFixed(2);
+        return `<span style="left:${left}%;animation-delay:${delay}s;animation-duration:${dur}s"></span>`;
+      }).join("");
+    }
+  }
+}
+
+function updatePomodoroButton() {
+  const btn = $("#btn-pomodoro");
+  if (pomodoroTimer !== null) {
+    const m = Math.floor(pomodoroRemaining / 60);
+    const s = pomodoroRemaining % 60;
+    btn.classList.add("active");
+    btn.innerHTML = `<span>🍅 ${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}</span>`;
+  } else {
+    btn.classList.remove("active");
+    btn.innerHTML = `<span>🍅 专注</span>`;
+  }
+}
+
+function togglePomodoro() {
+  if (pomodoroTimer !== null) {
+    window.clearInterval(pomodoroTimer);
+    pomodoroTimer = null;
+    updatePomodoroButton();
+    showToast("已结束本次番茄钟专注");
+    return;
+  }
+  pomodoroTotalMins = currentSnapshot?.settings.pomodoroMins || 25;
+  pomodoroRemaining = pomodoroTotalMins * 60;
+  updatePomodoroButton();
+  showToast(`🍅 开始 ${pomodoroTotalMins} 分钟专注编码！`);
+
+  pomodoroTimer = window.setInterval(() => {
+    pomodoroRemaining -= 1;
+    if (pomodoroRemaining <= 0) {
+      window.clearInterval(pomodoroTimer!);
+      pomodoroTimer = null;
+      updatePomodoroButton();
+      launchConfetti();
+      if (currentSnapshot?.settings.soundEnabled) {
+        playVictoryChime(true);
+      }
+      invoke("notify_pomodoro_done", { mins: pomodoroTotalMins });
+      showToast(`🍅 ${pomodoroTotalMins} 分钟专注完成！起身喝口水休息一下吧～`, 5500);
+    } else {
+      updatePomodoroButton();
+    }
+  }, 1000);
+}
+
 function render(snap: AppSnapshot) {
   currentSnapshot = snap;
 
   const allDone =
     snap.tasks.length > 0 && snap.tasks.every((t) => t.status === "done");
-  $("#village").classList.toggle("night", allDone);
+  applySceneThemeAndWeather(snap, allDone);
 
   if (sleepTimer !== null && !allDone) {
     cancelSleepCountdown();
@@ -318,10 +410,14 @@ function updateTerraceElement(el: HTMLElement, task: TaskItem) {
     badgeEl.hidden = false;
     badgeEl.textContent = "VS";
     badgeEl.className = "ide-badge vs";
-  } else if (task.sourceApp === "IntelliJ IDEA") {
+  } else if (task.sourceApp === "GitHub Actions") {
     badgeEl.hidden = false;
-    badgeEl.textContent = "IJ";
-    badgeEl.className = "ide-badge ij";
+    badgeEl.textContent = "CI";
+    badgeEl.className = "ide-badge gh";
+  } else if (task.sourceApp === "AI / CLI") {
+    badgeEl.hidden = false;
+    badgeEl.textContent = "AI";
+    badgeEl.className = "ide-badge ai";
   } else {
     badgeEl.hidden = true;
   }
@@ -407,6 +503,30 @@ function syncSettingsDrawer(snap: AppSnapshot) {
 
   $<HTMLInputElement>("#toggle-autoupdate").checked =
     snap.settings.autoCheckUpdate !== false;
+
+  $<HTMLSelectElement>("#select-pomodoro").value = String(
+    snap.settings.pomodoroMins || 25
+  );
+  $<HTMLSelectElement>("#select-time-theme").value =
+    snap.settings.timeTheme || "auto_done";
+  $<HTMLSelectElement>("#select-weather").value =
+    snap.settings.weather || "none";
+
+  const opVal = snap.settings.miniOpacity ?? 100;
+  $<HTMLInputElement>("#range-mini-opacity").value = String(opVal);
+  $("#label-mini-opacity").textContent = `${opVal}%`;
+  $<HTMLInputElement>("#toggle-mini-autohide").checked = Boolean(
+    snap.settings.miniAutoHide
+  );
+
+  const ghRepoInput = $<HTMLInputElement>("#input-gh-repo");
+  if (document.activeElement !== ghRepoInput) {
+    ghRepoInput.value = snap.settings.githubRepo || "";
+  }
+  const ghTokenInput = $<HTMLInputElement>("#input-gh-token");
+  if (document.activeElement !== ghTokenInput) {
+    ghTokenInput.value = snap.settings.githubToken || "";
+  }
 
   const catContainer = $("#category-switches");
   const ideContainer = $("#ide-switches");
@@ -607,64 +727,227 @@ function formatDurationZh(totalSecs: number): string {
   return `${h} 小时 ${remM} 分`;
 }
 
-function openTodayReportModal() {
-  const report = currentSnapshot?.todayReport;
-  if (!report) return;
-  pendingDownloadUrl = null;
+function exportWeeklyShareCard() {
+  const week = currentSnapshot?.weeklyReport;
+  if (!week) return;
+  const canvas = document.createElement("canvas");
+  canvas.width = 760;
+  canvas.height = 420;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
 
-  const total = report.completed + report.failed;
-  const rate = total > 0 ? Math.round((report.completed / total) * 100) : 100;
+  // Warm ivory pixel card backdrop
+  ctx.fillStyle = "#fbf7ec";
+  ctx.fillRect(0, 0, 760, 420);
+  ctx.strokeStyle = "#2b4238";
+  ctx.lineWidth = 6;
+  ctx.strokeRect(12, 12, 736, 396);
 
-  $("#modal-title").textContent = "🏆 今日开发战报";
-  $("#modal-sub").textContent =
-    total > 0
+  // Header band
+  ctx.fillStyle = "#23825c";
+  ctx.fillRect(15, 15, 730, 68);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 24px 'Microsoft YaHei UI', sans-serif";
+  ctx.fillText("🏆 码猫驿站 · 本周开发战报", 36, 58);
+  ctx.font = "14px 'Microsoft YaHei UI', sans-serif";
+  ctx.fillStyle = "#d9f5e6";
+  ctx.fillText("NekoPost · VS Code 像素风进度伴侣", 495, 56);
+
+  const total = week.totalCompleted + week.totalFailed;
+  const rate = total > 0 ? Math.round((week.totalCompleted / total) * 100) : 100;
+
+  // 3 KPI boxes
+  const kpis = [
+    { label: "本周完成", val: `${week.totalCompleted} 项` },
+    { label: "构建成功率", val: total > 0 ? `${rate}%` : "—" },
+    { label: "累计耗时", val: formatDurationZh(week.totalDurationSecs) },
+  ];
+  kpis.forEach((k, idx) => {
+    const x = 36 + idx * 234;
+    ctx.fillStyle = "#f2ecdc";
+    ctx.fillRect(x, 102, 214, 72);
+    ctx.strokeStyle = "#d8d0bc";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, 102, 214, 72);
+    ctx.fillStyle = "#1f4d3b";
+    ctx.font = "bold 24px 'Microsoft YaHei UI', sans-serif";
+    ctx.fillText(k.val, x + 18, 138);
+    ctx.fillStyle = "#5b7167";
+    ctx.font = "13px 'Microsoft YaHei UI', sans-serif";
+    ctx.fillText(k.label, x + 18, 162);
+  });
+
+  // 7-day bar chart
+  const maxVal = Math.max(1, ...week.days.map((d) => d.completed + d.failed));
+  const chartBaseY = 344;
+  const chartMaxH = 128;
+  week.days.forEach((d, idx) => {
+    const bx = 56 + idx * 96;
+    const count = d.completed + d.failed;
+    const barH = Math.max(6, Math.round((count / maxVal) * chartMaxH));
+    ctx.fillStyle = count > 0 ? "#2b8ae2" : "#e2dbc6";
+    ctx.fillRect(bx, chartBaseY - barH, 48, barH);
+    ctx.fillStyle = "#2b4238";
+    ctx.font = "bold 13px 'Microsoft YaHei UI', sans-serif";
+    ctx.fillText(String(count), bx + 18, chartBaseY - barH - 8);
+    ctx.fillStyle = "#5b7167";
+    ctx.font = "12px 'Microsoft YaHei UI', sans-serif";
+    ctx.fillText(d.date.slice(5), bx + 6, chartBaseY + 22);
+  });
+
+  ctx.fillStyle = "#7a8d84";
+  ctx.font = "12px 'Microsoft YaHei UI', sans-serif";
+  ctx.fillText("github.com/sunshineBoy-code/nekopost", 36, 394);
+
+  const link = document.createElement("a");
+  link.download = `码猫驿站-本周战报-${new Date().toISOString().slice(0, 10)}.png`;
+  link.href = canvas.toDataURL("image/png");
+  link.click();
+  showToast("📸 已导出本周开发战报分享图！");
+}
+
+function renderReportModalContent() {
+  const today = currentSnapshot?.todayReport;
+  const week = currentSnapshot?.weeklyReport;
+  if (!today || !week) return;
+
+  const tabsHtml = `
+    <div class="report-tabs">
+      <button id="tab-today" class="report-tab ${reportMode === "today" ? "active" : ""}">今日战报</button>
+      <button id="tab-weekly" class="report-tab ${reportMode === "weekly" ? "active" : ""}">近 7 日周报</button>
+    </div>
+  `;
+
+  if (reportMode === "today") {
+    const total = today.completed + today.failed;
+    const rate = total > 0 ? Math.round((today.completed / total) * 100) : 100;
+    const milestone = getMilestoneBadge(today.completed);
+    $("#modal-title").textContent = "🏆 开发战报";
+    $("#modal-sub").textContent = milestone
+      ? `今日共追踪 ${total} 次任务 · 达成「${milestone}」`
+      : total > 0
       ? `今日共追踪 ${total} 次构建与任务`
       : "今天还没有完成记录，开始写代码吧！";
 
-  const historyHtml =
-    report.history.length > 0
-      ? `<div class="report-list">${report.history
-          .slice(0, 10)
-          .map((item) => {
-            const isFail = item.status === "failed";
-            const badgeCls = item.sourceApp === "IntelliJ IDEA" ? "ij" : "vs";
-            const badgeTxt = item.sourceApp === "IntelliJ IDEA" ? "IJ" : "VS";
-            const proj = item.project ? ` · ${escapeHtml(item.project)}` : "";
-            return `
-              <div class="report-item ${isFail ? "failed" : ""}">
-                <span class="ide-badge ${badgeCls}">${badgeTxt}</span>
-                <div class="report-item-main">
-                  <div class="report-item-title">${escapeHtml(item.title)}</div>
-                  <div class="report-item-meta">${escapeHtml(item.finishedAt)}${proj} · 耗时 ${escapeHtml(formatDurationZh(item.durationSecs))}</div>
+    const historyHtml =
+      today.history.length > 0
+        ? `<div class="report-list">${today.history
+            .slice(0, 10)
+            .map((item) => {
+              const isFail = item.status === "failed";
+              const badgeCls =
+                item.sourceApp === "GitHub Actions"
+                  ? "gh"
+                  : item.sourceApp === "AI / CLI"
+                  ? "ai"
+                  : "vs";
+              const badgeTxt =
+                item.sourceApp === "GitHub Actions"
+                  ? "CI"
+                  : item.sourceApp === "AI / CLI"
+                  ? "AI"
+                  : "VS";
+              const proj = item.project ? ` · ${escapeHtml(item.project)}` : "";
+              return `
+                <div class="report-item ${isFail ? "failed" : ""}">
+                  <span class="ide-badge ${badgeCls}">${badgeTxt}</span>
+                  <div class="report-item-main">
+                    <div class="report-item-title">${escapeHtml(item.title)}</div>
+                    <div class="report-item-meta">${escapeHtml(item.finishedAt)}${proj} · 耗时 ${escapeHtml(formatDurationZh(item.durationSecs))}</div>
+                  </div>
+                  <span class="report-status ${isFail ? "failed" : "done"}">${isFail ? "✕ 失败" : "✓ 完成"}</span>
                 </div>
-                <span class="report-status ${isFail ? "failed" : "done"}">${isFail ? "✕ 失败" : "✓ 完成"}</span>
-              </div>
-            `;
-          })
-          .join("")}</div>`
-      : `<div class="report-empty">🌿 暂无今日任务记录</div>`;
+              `;
+            })
+            .join("")}</div>`
+        : `<div class="report-empty">🌿 暂无今日任务记录</div>`;
 
-  $("#modal-body").innerHTML = `
-    <div class="report-kpis">
-      <div class="kpi-card">
-        <div class="kpi-val">${report.completed}</div>
-        <div class="kpi-label">今日完成</div>
+    $("#modal-body").innerHTML = `
+      ${tabsHtml}
+      <div class="report-kpis">
+        <div class="kpi-card">
+          <div class="kpi-val">${today.completed}</div>
+          <div class="kpi-label">今日完成</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">${total > 0 ? `${rate}%` : "—"}</div>
+          <div class="kpi-label">成功率</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">${escapeHtml(formatDurationZh(today.totalDurationSecs))}</div>
+          <div class="kpi-label">累计耗时</div>
+        </div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-val">${total > 0 ? `${rate}%` : "—"}</div>
-        <div class="kpi-label">成功率</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-val">${escapeHtml(formatDurationZh(report.totalDurationSecs))}</div>
-        <div class="kpi-label">累计耗时</div>
-      </div>
-    </div>
-    <h3 style="margin:12px 0 8px;font-size:12.5px;color:#3b574c">最近记录</h3>
-    ${historyHtml}
-  `;
+      <h3 style="margin:12px 0 8px;font-size:12.5px;color:#3b574c">最近记录</h3>
+      ${historyHtml}
+    `;
+  } else {
+    const total = week.totalCompleted + week.totalFailed;
+    const rate = total > 0 ? Math.round((week.totalCompleted / total) * 100) : 100;
+    const maxCount = Math.max(
+      1,
+      ...week.days.map((d) => d.completed + d.failed)
+    );
+    $("#modal-title").textContent = "🏆 开发战报";
+    $("#modal-sub").textContent = `近 7 日共完成 ${week.totalCompleted} 项构建与任务`;
 
+    const barsHtml = week.days
+      .map((d) => {
+        const cnt = d.completed + d.failed;
+        const hPct = Math.max(6, Math.round((cnt / maxCount) * 100));
+        return `
+          <div class="week-bar-col" title="${d.date}: 完成 ${d.completed} / 失败 ${d.failed}">
+            <div class="week-bar-num">${cnt}</div>
+            <div class="week-bar-track">
+              <div class="week-bar-fill ${cnt === 0 ? "zero" : ""}" style="height:${hPct}%"></div>
+            </div>
+            <div class="week-bar-date">${escapeHtml(d.date.slice(5))}</div>
+          </div>
+        `;
+      })
+      .join("");
+
+    $("#modal-body").innerHTML = `
+      ${tabsHtml}
+      <div class="report-kpis">
+        <div class="kpi-card">
+          <div class="kpi-val">${week.totalCompleted}</div>
+          <div class="kpi-label">近 7 日完成</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">${total > 0 ? `${rate}%` : "—"}</div>
+          <div class="kpi-label">本周成功率</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">${escapeHtml(formatDurationZh(week.totalDurationSecs))}</div>
+          <div class="kpi-label">本周累计耗时</div>
+        </div>
+      </div>
+      <div class="week-chart">${barsHtml}</div>
+    `;
+  }
+
+  document.getElementById("tab-today")!.onclick = () => {
+    reportMode = "today";
+    renderReportModalContent();
+  };
+  document.getElementById("tab-weekly")!.onclick = () => {
+    reportMode = "weekly";
+    renderReportModalContent();
+  };
+
+  const primaryBtn = $<HTMLButtonElement>("#btn-modal-primary");
+  primaryBtn.hidden = false;
+  primaryBtn.disabled = false;
+  primaryBtn.textContent = "📸 导出本周分享图";
+  primaryBtn.onclick = () => exportWeeklyShareCard();
+}
+
+function openTodayReportModal() {
+  pendingDownloadUrl = null;
+  reportMode = "today";
+  renderReportModalContent();
   $("#btn-modal-secondary").textContent = "关闭";
-  $("#btn-modal-primary").hidden = true;
   $("#modal-backdrop").hidden = false;
   $("#update-modal").hidden = false;
 }
@@ -691,8 +974,34 @@ function openUpdateAvailableModal(info: UpdateInfo) {
   primaryBtn.hidden = !pendingDownloadUrl;
   primaryBtn.disabled = false;
   primaryBtn.textContent = "立即下载并更新";
+  primaryBtn.onclick = startDownloadUpdate;
   $("#modal-backdrop").hidden = false;
   $("#update-modal").hidden = false;
+}
+
+async function startDownloadUpdate() {
+  if (!pendingDownloadUrl) return;
+  const btn = $<HTMLButtonElement>("#btn-modal-primary");
+  const progWrap = $("#update-progress-wrap");
+  const progFill = $("#update-progress-fill");
+  const progText = $("#update-progress-text");
+  btn.disabled = true;
+  btn.textContent = "正在下载...";
+  progWrap.hidden = false;
+  progFill.style.width = "4%";
+  progText.textContent = "正在连接更新服务器...";
+  try {
+    const msg = await invoke<string>("install_update", {
+      downloadUrl: pendingDownloadUrl,
+    });
+    showToast(`✅ ${msg}`, 5000);
+    closeUpdateModal();
+  } catch (err) {
+    showToast(`⚠️ ${String(err)}`, 5000);
+    progText.textContent = `下载失败：${String(err)}`;
+    btn.disabled = false;
+    btn.textContent = "重新下载并更新";
+  }
 }
 
 async function runCheckUpdate(silent = false) {
@@ -742,7 +1051,8 @@ async function init() {
   // 1-second local elapsed timer tick
   window.setInterval(tickRunningTimers, 1000);
 
-  // Window controls
+  // Window & Pomodoro controls
+  $("#btn-pomodoro").onclick = () => togglePomodoro();
   $("#btn-mini").onclick = () => invoke("switch_to_mini");
   $("#btn-min").onclick = () => invoke("minimize_main");
   $("#btn-max").onclick = () => invoke("toggle_maximize_main");
@@ -757,28 +1067,72 @@ async function init() {
   $("#btn-modal-secondary").onclick = () => closeUpdateModal();
   $("#modal-backdrop").onclick = () => closeUpdateModal();
 
-  $("#btn-modal-primary").onclick = async () => {
-    if (!pendingDownloadUrl) return;
-    const btn = $<HTMLButtonElement>("#btn-modal-primary");
-    const progWrap = $("#update-progress-wrap");
-    const progFill = $("#update-progress-fill");
-    const progText = $("#update-progress-text");
-    btn.disabled = true;
-    btn.textContent = "正在下载...";
-    progWrap.hidden = false;
-    progFill.style.width = "4%";
-    progText.textContent = "正在连接更新服务器...";
+  $("#btn-modal-primary").onclick = startDownloadUpdate;
+
+  $("#select-pomodoro").onchange = (e) => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.settings);
+    next.pomodoroMins = Number((e.target as HTMLSelectElement).value);
+    invoke("update_settings", { settings: next });
+  };
+
+  $("#select-time-theme").onchange = (e) => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.settings);
+    next.timeTheme = (e.target as HTMLSelectElement).value as AppSnapshot["settings"]["timeTheme"];
+    invoke("update_settings", { settings: next });
+  };
+
+  $("#select-weather").onchange = (e) => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.settings);
+    next.weather = (e.target as HTMLSelectElement).value as AppSnapshot["settings"]["weather"];
+    invoke("update_settings", { settings: next });
+  };
+
+  $("#range-mini-opacity").oninput = (e) => {
+    const v = Number((e.target as HTMLInputElement).value);
+    $("#label-mini-opacity").textContent = `${v}%`;
+  };
+  $("#range-mini-opacity").onchange = (e) => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.settings);
+    next.miniOpacity = Number((e.target as HTMLInputElement).value);
+    invoke("update_settings", { settings: next });
+  };
+
+  $("#toggle-mini-autohide").onchange = (e) => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.settings);
+    next.miniAutoHide = (e.target as HTMLInputElement).checked;
+    invoke("update_settings", { settings: next });
+  };
+
+  $("#input-gh-repo").onchange = (e) => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.settings);
+    next.githubRepo = (e.target as HTMLInputElement).value.trim();
+    invoke("update_settings", { settings: next });
+    if (next.githubRepo) {
+      showToast(`已开启 GitHub Actions 监听：${next.githubRepo}`);
+    }
+  };
+
+  $("#input-gh-token").onchange = (e) => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.settings);
+    next.githubToken = (e.target as HTMLInputElement).value.trim();
+    invoke("update_settings", { settings: next });
+  };
+
+  $("#btn-copy-hook").onclick = async () => {
+    const port = currentSnapshot?.apiPort ?? 47821;
+    const snippet = `curl -s "http://127.0.0.1:${port}/api/start?id=ai&title=AI任务" && <你的命令> && curl -s "http://127.0.0.1:${port}/api/done?id=ai"`;
     try {
-      const msg = await invoke<string>("install_update", {
-        downloadUrl: pendingDownloadUrl,
-      });
-      showToast(`✅ ${msg}`, 5000);
-      closeUpdateModal();
-    } catch (err) {
-      showToast(`⚠️ ${String(err)}`, 5000);
-      progText.textContent = `下载失败：${String(err)}`;
-      btn.disabled = false;
-      btn.textContent = "重新下载并更新";
+      await navigator.clipboard.writeText(snippet);
+      showToast("📋 已复制 1 行 AI / 终端接入命令！");
+    } catch {
+      showToast(snippet, 5000);
     }
   };
 

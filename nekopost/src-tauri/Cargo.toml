@@ -1,6 +1,6 @@
 [package]
 name = "nekopost"
-version = "0.0.3"
+version = "0.1.0"
 description = "码猫驿站 (NekoPost) - 专为 VS Code 打造的 16-bit 像素风开发进度伴侣"
 authors = ["NekoPost"]
 edition = "2021"

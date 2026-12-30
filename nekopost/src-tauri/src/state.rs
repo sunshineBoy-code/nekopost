@@ -1,16 +1,16 @@
 use crate::models::{
-    AppSettings, AppSnapshot, CompletionAction, ConnectedIde, HeartbeatInput, PersistedData,
-    SystemStats, TaskCategory, TaskCompletedEvent, TaskHistoryEntry, TaskInput, TaskItem,
-    TaskStatus, TodayReport,
+    AppSettings, AppSnapshot, CompletionAction, ConnectedIde, DailySummary, HeartbeatInput,
+    PersistedData, SystemStats, TaskCategory, TaskCompletedEvent, TaskHistoryEntry, TaskInput,
+    TaskItem, TaskStatus, TodayReport, WeeklyReport,
 };
-use chrono::Local;
+use chrono::{Duration, Local};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub const API_PORT: u16 = 47821;
-pub const APP_VERSION: &str = "0.0.3";
+pub const APP_VERSION: &str = "0.1.0";
 const TASK_TTL_SECS: i64 = 30 * 60;
 const IDE_HEARTBEAT_TTL_SECS: i64 = 90;
 const MAX_HISTORY_ENTRIES: usize = 20;
@@ -31,6 +31,7 @@ struct InnerState {
     failed_today: u32,
     total_duration_secs: u64,
     history_today: Vec<TaskHistoryEntry>,
+    daily_summaries: Vec<DailySummary>,
     storage_path: PathBuf,
 }
 
@@ -77,10 +78,12 @@ impl AppState {
         let mut failed_today = 0;
         let mut total_duration_secs = 0;
         let mut history_today = Vec::new();
+        let mut daily_summaries = Vec::new();
 
         if let Ok(raw) = fs::read_to_string(&storage_path) {
             if let Ok(saved) = serde_json::from_str::<PersistedData>(&raw) {
                 settings = saved.settings;
+                daily_summaries = saved.daily_summaries;
                 for key in ["build", "test", "deps", "index", "run"] {
                     settings
                         .enabled_categories
@@ -96,6 +99,16 @@ impl AppState {
                     failed_today = saved.failed_today;
                     total_duration_secs = saved.total_duration_secs;
                     history_today = saved.history_today;
+                } else if saved.completed_today > 0 || saved.failed_today > 0 {
+                    // Preserve previous day into daily_summaries if not already recorded
+                    if !daily_summaries.iter().any(|d| d.date == saved.date) {
+                        daily_summaries.push(DailySummary {
+                            date: saved.date,
+                            completed: saved.completed_today,
+                            failed: saved.failed_today,
+                            total_duration_secs: saved.total_duration_secs,
+                        });
+                    }
                 }
             }
         }
@@ -115,8 +128,33 @@ impl AppState {
                 failed_today,
                 total_duration_secs,
                 history_today,
+                daily_summaries,
                 storage_path,
             }),
+        }
+    }
+
+    fn sync_today_summary_locked(state: &mut InnerState) {
+        if let Some(entry) = state
+            .daily_summaries
+            .iter_mut()
+            .find(|d| d.date == state.date)
+        {
+            entry.completed = state.completed_today;
+            entry.failed = state.failed_today;
+            entry.total_duration_secs = state.total_duration_secs;
+        } else {
+            state.daily_summaries.push(DailySummary {
+                date: state.date.clone(),
+                completed: state.completed_today,
+                failed: state.failed_today,
+                total_duration_secs: state.total_duration_secs,
+            });
+        }
+        state.daily_summaries.sort_by(|a, b| a.date.cmp(&b.date));
+        if state.daily_summaries.len() > 14 {
+            let drain_count = state.daily_summaries.len() - 14;
+            state.daily_summaries.drain(0..drain_count);
         }
     }
 
@@ -128,6 +166,7 @@ impl AppState {
             failed_today: state.failed_today,
             total_duration_secs: state.total_duration_secs,
             history_today: state.history_today.clone(),
+            daily_summaries: state.daily_summaries.clone(),
         };
         if let Ok(json) = serde_json::to_string_pretty(&payload) {
             let _ = fs::write(&state.storage_path, json);
@@ -137,6 +176,7 @@ impl AppState {
     fn roll_date_if_needed(state: &mut InnerState) {
         let today = today_str();
         if state.date != today {
+            Self::sync_today_summary_locked(state);
             state.date = today;
             state.completed_today = 0;
             state.failed_today = 0;
@@ -177,6 +217,7 @@ impl AppState {
         if state.history_today.len() > MAX_HISTORY_ENTRIES {
             state.history_today.truncate(MAX_HISTORY_ENTRIES);
         }
+        Self::sync_today_summary_locked(state);
         Self::persist_locked(state);
     }
 
@@ -494,6 +535,16 @@ impl AppState {
         }
     }
 
+    pub fn github_config(&self) -> (String, String) {
+        if let Ok(state) = self.inner.lock() {
+            return (
+                state.settings.github_repo.clone(),
+                state.settings.github_token.clone(),
+            );
+        }
+        (String::new(), String::new())
+    }
+
     pub fn webhook_config(&self) -> (CompletionAction, String) {
         if let Ok(state) = self.inner.lock() {
             return (
@@ -550,6 +601,42 @@ impl AppState {
             .collect();
         connected_ides.sort_by(|a, b| a.name.cmp(&b.name));
 
+        let mut summary_map: HashMap<String, DailySummary> = state
+            .daily_summaries
+            .iter()
+            .map(|d| (d.date.clone(), d.clone()))
+            .collect();
+        summary_map.insert(
+            state.date.clone(),
+            DailySummary {
+                date: state.date.clone(),
+                completed: state.completed_today,
+                failed: state.failed_today,
+                total_duration_secs: state.total_duration_secs,
+            },
+        );
+
+        let mut week_days = Vec::with_capacity(7);
+        let mut total_completed = 0u32;
+        let mut total_failed = 0u32;
+        let mut total_duration_secs = 0u64;
+        let today_dt = Local::now().date_naive();
+        for offset in (0..7).rev() {
+            let d = (today_dt - Duration::days(offset))
+                .format("%Y-%m-%d")
+                .to_string();
+            let entry = summary_map.remove(&d).unwrap_or(DailySummary {
+                date: d,
+                completed: 0,
+                failed: 0,
+                total_duration_secs: 0,
+            });
+            total_completed += entry.completed;
+            total_failed += entry.failed;
+            total_duration_secs += entry.total_duration_secs;
+            week_days.push(entry);
+        }
+
         AppSnapshot {
             tasks,
             settings: state.settings.clone(),
@@ -560,6 +647,12 @@ impl AppState {
                 failed: state.failed_today,
                 total_duration_secs: state.total_duration_secs,
                 history: state.history_today.clone(),
+            },
+            weekly_report: WeeklyReport {
+                days: week_days,
+                total_completed,
+                total_failed,
+                total_duration_secs,
             },
             connected_ides,
             api_port: API_PORT,
@@ -589,6 +682,7 @@ mod tests {
                 failed_today: 0,
                 total_duration_secs: 0,
                 history_today: Vec::new(),
+                daily_summaries: Vec::new(),
                 storage_path,
             }),
         }

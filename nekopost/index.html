@@ -16,6 +16,9 @@
         </div>
 
         <div class="titlebar-right">
+          <button id="btn-pomodoro" class="tb-pill-btn pomodoro-btn" title="开启/停止代码专注番茄钟">
+            <span>🍅 专注</span>
+          </button>
           <button id="btn-mini" class="tb-pill-btn" title="切换到右下角迷你模式">
             <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6">
               <rect x="2" y="3" width="14" height="12" rx="2" />
@@ -50,7 +53,8 @@
         <div class="village-bg village-bg-day" aria-hidden="true"></div>
         <div class="village-bg village-bg-night" aria-hidden="true"></div>
 
-        <!-- Night fireflies & Confetti overlay -->
+        <!-- Night fireflies, Pixel weather & Confetti overlay -->
+        <div id="weather-layer" class="weather-layer" aria-hidden="true"></div>
         <div class="fireflies" aria-hidden="true">
           <span></span><span></span><span></span><span></span><span></span><span></span>
         </div>
@@ -152,6 +156,61 @@
             </div>
           </div>
 
+            <div class="field-row">
+              <label for="select-pomodoro">番茄钟专注时长</label>
+              <select id="select-pomodoro" class="soft-select">
+                <option value="15">15 分钟（短冲刺）</option>
+                <option value="25">25 分钟（经典番茄钟）</option>
+                <option value="45">45 分钟（深度编码）</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label for="select-time-theme">场景昼夜模式</label>
+              <select id="select-time-theme" class="soft-select">
+                <option value="auto_done">任务全部完成时切星空夜景（默认）</option>
+                <option value="real_clock">跟随本机真实时间（白天 / 黄昏 / 星空）</option>
+                <option value="day">始终保持阳光白天</option>
+                <option value="night">始终保持蓝调星空</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label for="select-weather">像素动态天气</label>
+              <select id="select-weather" class="soft-select">
+                <option value="none">☀️ 晴天（无粒子）</option>
+                <option value="rain">🌧️ 微雨</option>
+                <option value="snow">❄️ 飘雪</option>
+                <option value="sakura">🌸 樱花</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="section-label">迷你模式外观</div>
+          <div class="demo-actions">
+            <div class="field-row" style="margin-top:0">
+              <label for="range-mini-opacity">悬浮透明度：<span id="label-mini-opacity">100%</span></label>
+              <input type="range" id="range-mini-opacity" min="65" max="100" step="5" value="100" />
+            </div>
+            <label class="toggle-row" style="margin-top:8px">
+              <span>闲置时贴右边缘自动半隐藏</span>
+              <input type="checkbox" role="switch" id="toggle-mini-autohide" />
+            </label>
+          </div>
+
+          <div class="section-label">云端 CI 与 AI / 终端联动</div>
+          <div class="demo-actions">
+            <div class="field-row" style="margin-top:0">
+              <label for="input-gh-repo">GitHub Actions 监听仓库（选填）</label>
+              <input type="text" id="input-gh-repo" class="soft-input" placeholder="例如：sunshineBoy-code/nekopost" />
+            </div>
+            <div class="field-row">
+              <label for="input-gh-token">GitHub Token（私有仓库选填）</label>
+              <input type="password" id="input-gh-token" class="soft-input" placeholder="公开仓库留空即可" />
+            </div>
+            <div class="btn-group">
+              <button id="btn-copy-hook" class="soft-btn">📋 复制 AI / 终端 1 行接入命令</button>
+            </div>
+          </div>
+
           <div class="section-label">软件更新与版本信息</div>
           <div class="demo-actions">
             <label class="toggle-row">
@@ -165,7 +224,7 @@
           </div>
 
           <div class="api-box">
-            <div class="api-title">码猫驿站 · <span id="app-version">v0.0.3</span></div>
+            <div class="api-title">码猫驿站 · <span id="app-version">v0.1.0</span></div>
             <p>专为 VS Code 打造的 16-bit 像素风开发进度伴侣（快捷键 Ctrl+Alt+M 切换模式）。</p>
           </div>
         </div>

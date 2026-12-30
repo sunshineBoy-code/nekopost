@@ -42,6 +42,13 @@ export interface AppSettings {
   autoCheckUpdate: boolean;
   updateUrl: string;
   categoryRunners?: Record<string, string>;
+  githubRepo?: string;
+  githubToken?: string;
+  miniOpacity?: number;
+  miniAutoHide?: boolean;
+  timeTheme?: "auto_done" | "real_clock" | "day" | "night";
+  weather?: "none" | "rain" | "snow" | "sakura";
+  pomodoroMins?: number;
 }
 
 export type RunnerKey = "cat" | "bunny" | "bear" | "panda" | "fox";
@@ -108,12 +115,27 @@ export interface TodayReport {
   history: TaskHistoryEntry[];
 }
 
+export interface DailySummary {
+  date: string;
+  completed: number;
+  failed: number;
+  totalDurationSecs: number;
+}
+
+export interface WeeklyReport {
+  days: DailySummary[];
+  totalCompleted: number;
+  totalFailed: number;
+  totalDurationSecs: number;
+}
+
 export interface AppSnapshot {
   tasks: TaskItem[];
   settings: AppSettings;
   stats: SystemStats;
   completedToday: number;
   todayReport: TodayReport;
+  weeklyReport: WeeklyReport;
   connectedIdes: ConnectedIde[];
   apiPort: number;
   version: string;

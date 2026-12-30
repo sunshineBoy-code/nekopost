@@ -43,6 +43,12 @@ const MINI_WINDMILL_SVG = `<svg viewBox="0 0 22 28" shape-rendering="crispEdges"
 
 function renderMini(snap: AppSnapshot) {
   lastCategoryRunners = snap.settings.categoryRunners || {};
+  const wrap = document.querySelector<HTMLElement>(".mini-wrap");
+  if (wrap) {
+    const op = Math.max(65, Math.min(100, snap.settings.miniOpacity ?? 100));
+    wrap.style.setProperty("--mini-opacity", String(op / 100));
+    wrap.classList.toggle("auto-hide", Boolean(snap.settings.miniAutoHide));
+  }
   const allDone =
     snap.tasks.length > 0 && snap.tasks.every((t) => t.status === "done");
   $("#mini-card").classList.toggle("all-done", allDone);
