@@ -364,17 +364,25 @@ pub fn download_and_install_update(app: AppHandle, download_url: &str) -> Result
             .spawn()
             .map_err(|e| format!("无法启动安装程序：{}", e))?;
     } else if lower.contains("setup") {
-        // Silent NSIS upgrade (/S) followed by automatic relaunch of the updated app
+        // Silent NSIS upgrade (/S) followed by automatic relaunch via PowerShell (single-quoted paths avoid cmd.exe quote escaping bugs)
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            let relaunch_cmd = if let Some(exe) = current_exe {
-                format!("timeout /t 1 /nobreak >nul & \"{}\" /S & start \"\" \"{}\"", target_str, exe)
+            let esc_ps = |s: &str| s.replace('\'', "''");
+            let ps_script = if let Some(exe) = current_exe {
+                format!(
+                    "Start-Sleep -Milliseconds 1200; Start-Process -FilePath '{}' -ArgumentList '/S' -Wait; Start-Process -FilePath '{}'",
+                    esc_ps(&target_str),
+                    esc_ps(&exe)
+                )
             } else {
-                format!("timeout /t 1 /nobreak >nul & \"{}\" /S", target_str)
+                format!(
+                    "Start-Sleep -Milliseconds 1200; Start-Process -FilePath '{}' -ArgumentList '/S' -Wait",
+                    esc_ps(&target_str)
+                )
             };
-            Command::new("cmd.exe")
-                .args(["/C", &relaunch_cmd])
+            Command::new("powershell.exe")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(|e| format!("无法启动静默更新：{}", e))?;
