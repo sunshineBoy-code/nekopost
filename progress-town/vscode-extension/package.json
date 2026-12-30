@@ -1,14 +1,14 @@
 {
   "name": "progress-town-vscode",
-  "displayName": "进度小镇 · VS Code 伴侣",
-  "description": "将 VS Code 生成/构建任务实时推送到桌面端「进度小镇」",
-  "version": "0.2.0",
+  "displayName": "码猫驿站 · VS Code 伴侣",
+  "description": "将 VS Code 任务与终端长耗时命令（编译、测试、依赖安装等）实时推送到桌面端「码猫驿站」",
+  "version": "0.0.1",
   "publisher": "progress-town",
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": ["Other"],
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": ["*"],
   "main": "./extension.js",
   "contributes": {
     "configuration": {
@@ -18,6 +18,17 @@
           "type": "number",
           "default": 47821,
           "description": "进度小镇桌面端本地 HTTP 端口"
+        },
+        "progressTown.captureTerminal": {
+          "type": "boolean",
+          "default": true,
+          "description": "通过 VS Code Shell Integration 自动捕获终端中的长耗时命令"
+        },
+        "progressTown.minDurationSeconds": {
+          "type": "number",
+          "default": 2,
+          "minimum": 0,
+          "description": "终端命令运行超过该秒数后才推送到码猫驿站（避免 ls / git status 等短命令刷屏）"
         }
       }
     }

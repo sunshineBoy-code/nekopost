@@ -1,0 +1,14 @@
+<idea-plugin>
+    <id>com.progresstown.idea</id>
+    <name>进度小镇 · IDEA 伴侣</name>
+    <vendor>Progress Town</vendor>
+    <description><![CDATA[
+        将 IntelliJ IDEA 的编译构建、Maven/Gradle 依赖同步、建立项目索引（Indexing）以及测试运行状态实时推送到桌面端「进度小镇」（127.0.0.1:47821）。
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <postStartupActivity implementation="com.progresstown.idea.ProgressTownStartupActivity"/>
+    </extensions>
+</idea-plugin>

@@ -7,6 +7,11 @@ import {
   CompletionAction,
   TaskCompletedEvent,
   TaskItem,
+  UpdateInfo,
+  calcIndeterminatePct,
+  escapeHtml,
+  formatElapsed,
+  getTaskAccent,
 } from "./types";
 import {
   FLAG_SVG,
@@ -14,13 +19,14 @@ import {
   getCategoryIconSvg,
   getRunnerSvg,
 } from "./sprites";
-import { playVictoryChime } from "./sound";
+import { playFailureTone, playVictoryChime } from "./sound";
 
 let currentSnapshot: AppSnapshot | null = null;
-let testCounter = 0;
 let toastTimer: number | null = null;
 let sleepTimer: number | null = null;
 let sleepRemaining = 60;
+let settingsListsInitialized = false;
+let pendingDownloadUrl: string | null = null;
 
 const $ = <T extends HTMLElement>(sel: string) =>
   document.querySelector<T>(sel)!;
@@ -80,35 +86,101 @@ function startSleepCountdown() {
 function render(snap: AppSnapshot) {
   currentSnapshot = snap;
 
-  const isDemoShowing =
-    snap.tasks.length > 0 && snap.tasks.every((t) => t.isDemo);
-  $("#demo-badge").hidden = !isDemoShowing;
-
   const allDone =
     snap.tasks.length > 0 && snap.tasks.every((t) => t.status === "done");
   $("#village").classList.toggle("night", allDone);
 
+  if (sleepTimer !== null && !allDone) {
+    cancelSleepCountdown();
+    showToast("检测到新任务，已自动取消休眠");
+  }
+
   const terracesEl = $("#terraces");
+  terracesEl.classList.toggle("is-empty", snap.tasks.length === 0);
+
   if (snap.tasks.length === 0) {
-    terracesEl.innerHTML = `
-      <div class="empty-village">
-        <div style="font-size:32px">🌿</div>
-        <h3>小镇正在休息中</h3>
-        <p>当 Steam 下载、7-Zip 解压、资源管理器拷贝、MSI 安装或 VS Code 编译开始时，小信使会自动出发。</p>
-        <button id="btn-empty-demo" class="soft-btn">开启演示赛跑看看效果</button>
-      </div>
-    `;
-    const demoBtn = document.getElementById("btn-empty-demo");
-    if (demoBtn) {
-      demoBtn.onclick = () => invoke("set_demo_mode", { enabled: true });
+    const connectedMap = new Map(
+      (snap.connectedIdes || []).map((c) => [c.name, c])
+    );
+    const vsInfo = connectedMap.get("VS Code");
+    const ijInfo = connectedMap.get("IntelliJ IDEA");
+    const onlineList = [vsInfo, ijInfo].filter(Boolean);
+    const hasAnyOnline = onlineList.length > 0;
+
+    if (!terracesEl.querySelector(".empty-village")) {
+      terracesEl.innerHTML = `
+        <div class="empty-village">
+          <div id="standby-icon" style="font-size:30px">🏡</div>
+          <h3 id="standby-title">码猫驿站已就绪 · 等待 IDE 启动</h3>
+          <p id="standby-desc">打开 VS Code 或 IntelliJ IDEA 任意一个即可自动连接，开始编译、测试或依赖同步时信使会自动出发。</p>
+          <div id="standby-ides" class="standby-ides"></div>
+          <div class="standby-actions">
+            <button id="btn-empty-settings" class="primary-btn">插件增强与设置</button>
+          </div>
+        </div>
+      `;
+      const setBtn = document.getElementById("btn-empty-settings");
+      if (setBtn) {
+        setBtn.onclick = () => toggleDrawer(true);
+      }
+    }
+
+    const titleEl = document.getElementById("standby-title");
+    const descEl = document.getElementById("standby-desc");
+    const idesEl = document.getElementById("standby-ides");
+    if (titleEl && descEl && idesEl) {
+      if (hasAnyOnline) {
+        const names = onlineList.map((i) => i!.name).join(" & ");
+        titleEl.textContent = `已连接 ${names} · 随时待命`;
+        descEl.textContent =
+          "监听已生效！现在运行编译构建、单元测试、依赖同步或终端长命令，小信使会自动出发奔跑。";
+        idesEl.innerHTML = onlineList
+          .map((info) => {
+            const proj =
+              info!.projects.length > 0
+                ? ` · ${info!.projects.length} 项目`
+                : "";
+            return `<span class="standby-pill online">● ${escapeHtml(info!.name)} 在线${escapeHtml(proj)}</span>`;
+          })
+          .join("");
+      } else {
+        titleEl.textContent = "码猫驿站已就绪 · 等待 IDE 启动";
+        descEl.textContent =
+          "打开 VS Code 或 IntelliJ IDEA 任意一个即可自动连接（无需同时打开两个）。";
+        idesEl.innerHTML = `
+          <span class="standby-pill">○ 打开 VS Code 或 IntelliJ IDEA 自动生效</span>
+        `;
+      }
     }
   } else {
-    terracesEl.innerHTML = snap.tasks.map(renderTerrace).join("");
-    terracesEl.querySelectorAll<HTMLButtonElement>(".plaque-remove").forEach((btn) => {
-      btn.onclick = () => {
-        const id = btn.dataset.removeId;
-        if (id) invoke("remove_task", { id });
-      };
+    const emptyEl = terracesEl.querySelector(".empty-village");
+    if (emptyEl) emptyEl.remove();
+
+    const existingMap = new Map<string, HTMLElement>();
+    terracesEl
+      .querySelectorAll<HTMLElement>(".terrace[data-task-id]")
+      .forEach((el) => {
+        existingMap.set(el.dataset.taskId!, el);
+      });
+
+    const nextIds = new Set(snap.tasks.map((t) => t.id));
+    for (const [id, el] of existingMap) {
+      if (!nextIds.has(id)) {
+        el.remove();
+        existingMap.delete(id);
+      }
+    }
+
+    snap.tasks.forEach((task, idx) => {
+      let el = existingMap.get(task.id);
+      if (!el) {
+        el = createTerraceElement(task);
+      }
+      updateTerraceElement(el, task);
+      const currentAtIdx = terracesEl.children[idx];
+      if (currentAtIdx !== el) {
+        terracesEl.insertBefore(el, currentAtIdx || null);
+      }
     });
   }
 
@@ -120,69 +192,186 @@ function render(snap: AppSnapshot) {
   syncSettingsDrawer(snap);
 }
 
-function renderTerrace(task: TaskItem): string {
-  const meta = CATEGORY_MAP[task.category];
-  const isDone = task.status === "done";
-  const isIndeterminate = !isDone && task.progress === null;
-  const pct = isDone ? 100 : Math.round(task.progress ?? 0);
-
-  const classes = [
-    "terrace",
-    isDone ? "done" : "",
-    isIndeterminate ? "indeterminate" : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-
-  const valueHtml = isDone
-    ? `<div class="plaque-value done-text">✓ 已完成</div>`
-    : isIndeterminate
-    ? `<div class="plaque-value done-text">${meta.indeterminateText}</div>`
-    : `<div class="plaque-value">${pct}%</div>`;
-
-  const sourceLine =
-    task.category === "compile_code" || !task.isDemo
-      ? `<div class="plaque-source">${task.sourceApp}</div>`
-      : "";
-
-  const removeBtn = !task.isDemo
-    ? `<button class="plaque-remove" data-remove-id="${task.id}" title="移除此任务">×</button>`
-    : "";
-
-  return `
-    <div class="${classes}" style="--ink:${meta.color};--ink-light:${meta.colorLight};--soft:${meta.softBg};--p:${pct}%">
-      <div class="plaque">
-        ${removeBtn}
-        <div class="plaque-icon">${getCategoryIconSvg(task.category, meta.color)}</div>
-        <div class="plaque-text">
-          <div class="plaque-title" title="${task.title}">${task.title}</div>
-          ${valueHtml}
-          ${sourceLine}
+function createTerraceElement(task: TaskItem): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "terrace";
+  el.dataset.taskId = task.id;
+  el.innerHTML = `
+    <div class="plaque">
+      <button class="plaque-remove" title="移除此任务" hidden>×</button>
+      <div class="plaque-icon"></div>
+      <div class="plaque-text">
+        <div class="plaque-title"></div>
+        <div class="plaque-value-row">
+          <span class="plaque-value"></span>
+          <span class="plaque-elapsed" hidden></span>
         </div>
-      </div>
-
-      <div class="track-area">
-        <div class="track-road">
-          <div class="track-ribbon"></div>
+        <div class="plaque-source-row">
+          <span class="ide-badge" hidden></span>
+          <span class="plaque-source"></span>
         </div>
-        <div class="runner-wrap">
-          <div class="dust"></div>
-          <div class="runner-sprite">${getRunnerSvg(task.category, isDone)}</div>
-        </div>
-        <div class="finish-flag">${FLAG_SVG}</div>
-      </div>
-
-      <div class="building-slot" title="${meta.destinationName}">
-        <div class="building-sprite">${getBuildingSvg(task.category, isDone)}</div>
+        <div class="plaque-detail" hidden></div>
       </div>
     </div>
+
+    <div class="track-area">
+      <div class="track-road">
+        <div class="track-ribbon"></div>
+      </div>
+      <div class="runner-wrap">
+        <div class="dust"></div>
+        <div class="runner-sprite"></div>
+      </div>
+      <div class="finish-flag">${FLAG_SVG}</div>
+    </div>
+
+    <div class="building-slot">
+      <div class="building-sprite"></div>
+    </div>
   `;
+
+  const removeBtn = el.querySelector<HTMLButtonElement>(".plaque-remove")!;
+  removeBtn.onclick = () => {
+    const id = el.dataset.taskId;
+    if (id) invoke("remove_task", { id });
+  };
+  return el;
+}
+
+function updateTerraceElement(el: HTMLElement, task: TaskItem) {
+  const meta = CATEGORY_MAP[task.category] ?? CATEGORY_MAP.build;
+  const accent = getTaskAccent(task.category, task.sourceApp);
+  const isDone = task.status === "done";
+  const isFailed = task.status === "failed";
+  const isIndeterminate = !isDone && !isFailed && task.progress === null;
+  const pct = isDone
+    ? 100
+    : isIndeterminate
+    ? calcIndeterminatePct(task.startedAt)
+    : Math.round(task.progress ?? 0);
+
+  el.classList.toggle("done", isDone);
+  el.classList.toggle("failed", isFailed);
+  el.classList.toggle("indeterminate", isIndeterminate);
+
+  el.style.setProperty("--ink", accent.color);
+  el.style.setProperty("--ink-light", accent.colorLight);
+  el.style.setProperty("--soft", accent.softBg);
+  el.style.setProperty("--p", `${pct}%`);
+
+  el.dataset.startedAt = String(task.startedAt);
+  el.dataset.status = task.status;
+  el.dataset.indeterminate = isIndeterminate ? "1" : "0";
+
+  const removeBtn = el.querySelector<HTMLButtonElement>(".plaque-remove")!;
+  removeBtn.hidden = Boolean(task.isDemo);
+
+  const titleEl = el.querySelector<HTMLElement>(".plaque-title")!;
+  if (titleEl.textContent !== task.title) {
+    titleEl.textContent = task.title;
+    titleEl.title = task.title;
+  }
+
+  const elapsed = formatElapsed(task.startedAt);
+  const valueEl = el.querySelector<HTMLElement>(".plaque-value")!;
+  const elapsedEl = el.querySelector<HTMLElement>(".plaque-elapsed")!;
+
+  if (isDone) {
+    valueEl.textContent = "✓ 已完成";
+    elapsedEl.hidden = true;
+  } else if (isFailed) {
+    valueEl.textContent = "✕ 失败";
+    elapsedEl.hidden = true;
+  } else if (isIndeterminate) {
+    valueEl.textContent = elapsed;
+    elapsedEl.hidden = true;
+  } else {
+    valueEl.textContent = `${pct}%`;
+    elapsedEl.textContent = elapsed;
+    elapsedEl.hidden = false;
+  }
+  valueEl.classList.toggle("done-text", isDone);
+  valueEl.classList.toggle("failed-text", isFailed);
+  valueEl.classList.toggle("timer-text", isIndeterminate);
+
+  const badgeEl = el.querySelector<HTMLElement>(".ide-badge")!;
+  if (task.sourceApp === "VS Code") {
+    badgeEl.hidden = false;
+    badgeEl.textContent = "VS";
+    badgeEl.className = "ide-badge vs";
+  } else if (task.sourceApp === "IntelliJ IDEA") {
+    badgeEl.hidden = false;
+    badgeEl.textContent = "IJ";
+    badgeEl.className = "ide-badge ij";
+  } else {
+    badgeEl.hidden = true;
+  }
+
+  const sourceEl = el.querySelector<HTMLElement>(".plaque-source")!;
+  const sourceText = task.project
+    ? task.project
+    : task.sourceApp;
+  if (sourceEl.textContent !== sourceText) {
+    sourceEl.textContent = sourceText;
+    sourceEl.title = `${task.sourceApp}${task.project ? ` · ${task.project}` : ""}`;
+  }
+
+  const detailEl = el.querySelector<HTMLElement>(".plaque-detail")!;
+  const detailText = task.detail?.trim() || "";
+  detailEl.hidden = !detailText;
+  if (detailText && detailEl.textContent !== detailText) {
+    detailEl.textContent = detailText;
+    detailEl.title = detailText;
+  }
+
+  const buildingSlot = el.querySelector<HTMLElement>(".building-slot")!;
+  buildingSlot.title = meta.destinationName;
+
+  const spriteKey = `${task.category}:${isDone ? "1" : "0"}:${task.sourceApp}`;
+  if (el.dataset.spriteKey !== spriteKey) {
+    el.dataset.spriteKey = spriteKey;
+    el.querySelector(".plaque-icon")!.innerHTML = getCategoryIconSvg(
+      task.category,
+      accent.color
+    );
+    el.querySelector(".runner-sprite")!.innerHTML = getRunnerSvg(
+      task.category,
+      isDone,
+      task.sourceApp
+    );
+    el.querySelector(".building-sprite")!.innerHTML = getBuildingSvg(
+      task.category,
+      isDone,
+      task.sourceApp
+    );
+  }
+}
+
+function tickRunningTimers() {
+  const nowSec = Math.floor(Date.now() / 1000);
+  document
+    .querySelectorAll<HTMLElement>('.terrace[data-status="running"]')
+    .forEach((el) => {
+      const started = Number(el.dataset.startedAt || 0);
+      if (!started) return;
+      const elapsed = formatElapsed(started, nowSec);
+      if (el.dataset.indeterminate === "1") {
+        const valEl = el.querySelector<HTMLElement>(".plaque-value");
+        if (valEl) valEl.textContent = elapsed;
+        el.style.setProperty("--p", `${calcIndeterminatePct(started, nowSec)}%`);
+      } else {
+        const elEl = el.querySelector<HTMLElement>(".plaque-elapsed");
+        if (elEl) elEl.textContent = elapsed;
+      }
+    });
 }
 
 function syncSettingsDrawer(snap: AppSnapshot) {
-  $<HTMLInputElement>("#toggle-demo").checked = snap.settings.demoMode;
   $<HTMLInputElement>("#toggle-sound").checked = snap.settings.soundEnabled;
   $<HTMLInputElement>("#toggle-autostart").checked = snap.settings.autoStart;
+
+  const dismissSelect = $<HTMLSelectElement>("#select-dismiss");
+  dismissSelect.value = String(snap.settings.autoDismissSecs ?? 0);
 
   const actionSelect = $<HTMLSelectElement>("#select-action");
   actionSelect.value = snap.settings.completionAction;
@@ -193,58 +382,88 @@ function syncSettingsDrawer(snap: AppSnapshot) {
     webhookInput.value = snap.settings.webhookUrl || "";
   }
 
-  const doneBtn = $("#btn-demo-done");
-  doneBtn.textContent = snap.settings.demoAllDone
-    ? "恢复白天赛跑"
-    : "模拟全部完成（夜景）";
-
-  $("#api-endpoint").textContent = `POST http://127.0.0.1:${snap.apiPort}/api/task`;
+  $<HTMLInputElement>("#toggle-autoupdate").checked =
+    snap.settings.autoCheckUpdate !== false;
 
   const catContainer = $("#category-switches");
-  catContainer.innerHTML = CATEGORIES.map((c) => {
-    const checked = snap.settings.enabledCategories[c.key] !== false;
-    return `
-      <label class="switch-item" style="--soft:${c.softBg}">
-        <div class="switch-avatar">${getRunnerSvg(c.key, false)}</div>
-        <div class="switch-info">
-          <strong>${c.label}</strong>
-          <small>${c.runnerName} → ${c.destinationName}</small>
-        </div>
-        <input type="checkbox" role="switch" data-cat="${c.key}" ${checked ? "checked" : ""} />
-      </label>
-    `;
-  }).join("");
-
-  catContainer.querySelectorAll<HTMLInputElement>("input[data-cat]").forEach((el) => {
-    el.onchange = () => {
-      if (!currentSnapshot) return;
-      const next = structuredClone(currentSnapshot.settings);
-      next.enabledCategories[el.dataset.cat!] = el.checked;
-      invoke("update_settings", { settings: next });
-    };
-  });
-
   const ideContainer = $("#ide-switches");
   const ides = ["VS Code", "IntelliJ IDEA"];
-  ideContainer.innerHTML = ides
-    .map((name) => {
-      const checked = snap.settings.enabledIdes[name] !== false;
+
+  if (!settingsListsInitialized) {
+    settingsListsInitialized = true;
+
+    catContainer.innerHTML = CATEGORIES.map((c) => {
       return `
-        <label class="ide-item">
-          <span>${name}</span>
-          <input type="checkbox" role="switch" data-ide="${name}" ${checked ? "checked" : ""} />
+        <label class="switch-item" style="--soft:${c.softBg}">
+          <div class="switch-avatar">${getRunnerSvg(c.key, false)}</div>
+          <div class="switch-info">
+            <strong>${escapeHtml(c.label)}</strong>
+            <small>${escapeHtml(c.runnerName)} → ${escapeHtml(c.destinationName)}</small>
+          </div>
+          <input type="checkbox" role="switch" data-cat="${c.key}" />
         </label>
       `;
-    })
-    .join("");
+    }).join("");
 
+    catContainer.querySelectorAll<HTMLInputElement>("input[data-cat]").forEach((el) => {
+      el.onchange = () => {
+        if (!currentSnapshot) return;
+        const next = structuredClone(currentSnapshot.settings);
+        next.enabledCategories[el.dataset.cat!] = el.checked;
+        invoke("update_settings", { settings: next });
+      };
+    });
+
+    ideContainer.innerHTML = ides
+      .map((name) => {
+        return `
+          <label class="ide-item" data-ide-row="${escapeHtml(name)}">
+            <div class="ide-meta">
+              <span class="ide-name">${escapeHtml(name)}</span>
+              <span class="ide-status-dot" data-ide-status="${escapeHtml(name)}">未连接</span>
+            </div>
+            <input type="checkbox" role="switch" data-ide="${escapeHtml(name)}" />
+          </label>
+        `;
+      })
+      .join("");
+
+    ideContainer.querySelectorAll<HTMLInputElement>("input[data-ide]").forEach((el) => {
+      el.onchange = () => {
+        if (!currentSnapshot) return;
+        const next = structuredClone(currentSnapshot.settings);
+        next.enabledIdes[el.dataset.ide!] = el.checked;
+        invoke("update_settings", { settings: next });
+      };
+    });
+  }
+
+  catContainer.querySelectorAll<HTMLInputElement>("input[data-cat]").forEach((el) => {
+    const key = el.dataset.cat!;
+    el.checked = snap.settings.enabledCategories[key] !== false;
+  });
+
+  const connectedMap = new Map(
+    (snap.connectedIdes || []).map((c) => [c.name, c])
+  );
   ideContainer.querySelectorAll<HTMLInputElement>("input[data-ide]").forEach((el) => {
-    el.onchange = () => {
-      if (!currentSnapshot) return;
-      const next = structuredClone(currentSnapshot.settings);
-      next.enabledIdes[el.dataset.ide!] = el.checked;
-      invoke("update_settings", { settings: next });
-    };
+    const name = el.dataset.ide!;
+    el.checked = snap.settings.enabledIdes[name] !== false;
+    const statusEl = ideContainer.querySelector<HTMLElement>(
+      `[data-ide-status="${CSS.escape(name)}"]`
+    );
+    if (statusEl) {
+      const info = connectedMap.get(name);
+      if (info) {
+        const projNote =
+          info.projects.length > 0 ? ` · ${info.projects.length} 项目` : "";
+        statusEl.textContent = `在线${projNote}`;
+        statusEl.classList.add("online");
+      } else {
+        statusEl.textContent = "未连接";
+        statusEl.classList.remove("online");
+      }
+    }
   });
 }
 
@@ -254,13 +473,226 @@ function toggleDrawer(open: boolean) {
   $("#drawer-backdrop").hidden = !open;
 }
 
-async function init() {
-  $("#app-logo").innerHTML = getRunnerSvg("download_game", false);
+function renderChangelogMarkdown(md: string): string {
+  const lines = md.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let inList = false;
 
+  const formatInline = (text: string) =>
+    escapeHtml(text)
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      continue;
+    }
+    if (line === "---") {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      out.push("<hr />");
+      continue;
+    }
+    if (line.startsWith("# ")) {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      out.push(`<h1>${formatInline(line.slice(2))}</h1>`);
+      continue;
+    }
+    if (line.startsWith("## ")) {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      out.push(`<h2>${formatInline(line.slice(3))}</h2>`);
+      continue;
+    }
+    if (line.startsWith("### ")) {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      out.push(`<h3>${formatInline(line.slice(4))}</h3>`);
+      continue;
+    }
+    if (line.startsWith("- ") || line.startsWith("* ")) {
+      if (!inList) {
+        out.push("<ul>");
+        inList = true;
+      }
+      out.push(`<li>${formatInline(line.slice(2))}</li>`);
+      continue;
+    }
+    if (inList) {
+      out.push("</ul>");
+      inList = false;
+    }
+    out.push(`<p>${formatInline(line)}</p>`);
+  }
+
+  if (inList) out.push("</ul>");
+  return out.join("");
+}
+
+function closeUpdateModal() {
+  $("#update-modal").hidden = true;
+  $("#modal-backdrop").hidden = true;
+  pendingDownloadUrl = null;
+}
+
+function formatDurationZh(totalSecs: number): string {
+  if (totalSecs < 60) return `${totalSecs} 秒`;
+  const m = Math.floor(totalSecs / 60);
+  const s = totalSecs % 60;
+  if (m < 60) return s > 0 ? `${m} 分 ${s} 秒` : `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  return `${h} 小时 ${remM} 分`;
+}
+
+function openTodayReportModal() {
+  const report = currentSnapshot?.todayReport;
+  if (!report) return;
+  pendingDownloadUrl = null;
+
+  const total = report.completed + report.failed;
+  const rate = total > 0 ? Math.round((report.completed / total) * 100) : 100;
+
+  $("#modal-title").textContent = "🏆 今日开发战报";
+  $("#modal-sub").textContent =
+    total > 0
+      ? `今日共追踪 ${total} 次构建与任务`
+      : "今天还没有完成记录，开始写代码吧！";
+
+  const historyHtml =
+    report.history.length > 0
+      ? `<div class="report-list">${report.history
+          .slice(0, 10)
+          .map((item) => {
+            const isFail = item.status === "failed";
+            const badgeCls = item.sourceApp === "IntelliJ IDEA" ? "ij" : "vs";
+            const badgeTxt = item.sourceApp === "IntelliJ IDEA" ? "IJ" : "VS";
+            const proj = item.project ? ` · ${escapeHtml(item.project)}` : "";
+            return `
+              <div class="report-item ${isFail ? "failed" : ""}">
+                <span class="ide-badge ${badgeCls}">${badgeTxt}</span>
+                <div class="report-item-main">
+                  <div class="report-item-title">${escapeHtml(item.title)}</div>
+                  <div class="report-item-meta">${escapeHtml(item.finishedAt)}${proj} · 耗时 ${escapeHtml(formatDurationZh(item.durationSecs))}</div>
+                </div>
+                <span class="report-status ${isFail ? "failed" : "done"}">${isFail ? "✕ 失败" : "✓ 完成"}</span>
+              </div>
+            `;
+          })
+          .join("")}</div>`
+      : `<div class="report-empty">🌿 暂无今日任务记录</div>`;
+
+  $("#modal-body").innerHTML = `
+    <div class="report-kpis">
+      <div class="kpi-card">
+        <div class="kpi-val">${report.completed}</div>
+        <div class="kpi-label">今日完成</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">${total > 0 ? `${rate}%` : "—"}</div>
+        <div class="kpi-label">成功率</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">${escapeHtml(formatDurationZh(report.totalDurationSecs))}</div>
+        <div class="kpi-label">累计耗时</div>
+      </div>
+    </div>
+    <h3 style="margin:12px 0 8px;font-size:12.5px;color:#3b574c">最近记录</h3>
+    ${historyHtml}
+  `;
+
+  $("#btn-modal-secondary").textContent = "关闭";
+  $("#btn-modal-primary").hidden = true;
+  $("#modal-backdrop").hidden = false;
+  $("#update-modal").hidden = false;
+}
+
+function openChangelogModal(markdown: string) {
+  pendingDownloadUrl = null;
+  $("#modal-title").textContent = "码猫驿站 · 更新日志";
+  $("#modal-sub").textContent = `当前版本 v${currentSnapshot?.version ?? "0.0.1"}`;
+  $("#modal-body").innerHTML = renderChangelogMarkdown(markdown);
+  $("#btn-modal-secondary").textContent = "关闭";
+  $("#btn-modal-primary").hidden = true;
+  $("#modal-backdrop").hidden = false;
+  $("#update-modal").hidden = false;
+}
+
+function openUpdateAvailableModal(info: UpdateInfo) {
+  pendingDownloadUrl = info.downloadUrl ?? null;
+  $("#modal-title").textContent = `发现新版本 v${info.latestVersion}`;
+  const datePart = info.publishedAt ? ` · 发布于 ${info.publishedAt}` : "";
+  $("#modal-sub").textContent = `当前 v${info.currentVersion} → 最新 v${info.latestVersion}${datePart}`;
+  $("#modal-body").innerHTML = renderChangelogMarkdown(info.changelog);
+  $("#btn-modal-secondary").textContent = "稍后提醒";
+  const primaryBtn = $<HTMLButtonElement>("#btn-modal-primary");
+  primaryBtn.hidden = !pendingDownloadUrl;
+  primaryBtn.disabled = false;
+  primaryBtn.textContent = "立即下载并更新";
+  $("#modal-backdrop").hidden = false;
+  $("#update-modal").hidden = false;
+}
+
+async function runCheckUpdate(silent = false) {
+  const btn = $<HTMLButtonElement>("#btn-check-update");
+  if (!silent) {
+    btn.disabled = true;
+    btn.textContent = "检查中...";
+  }
+  try {
+    const info = await invoke<UpdateInfo>("check_update", {
+      customUrl: null,
+    });
+    if (info.hasUpdate) {
+      openUpdateAvailableModal(info);
+    } else if (!silent) {
+      showToast(`✅ 当前已是最新版本（v${info.currentVersion}）`);
+    }
+  } catch (err) {
+    if (!silent) {
+      showToast(`⚠️ ${String(err)}`, 4800);
+    }
+  } finally {
+    if (!silent) {
+      btn.disabled = false;
+      btn.textContent = "检查更新";
+    }
+  }
+}
+
+async function init() {
   // Power-saving: pause CSS animations when window is hidden/minimized
   document.addEventListener("visibilitychange", () => {
     $("#village").classList.toggle("paused", document.hidden);
   });
+
+  // Esc key closes modal or settings drawer
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (!$("#update-modal").hidden) {
+        closeUpdateModal();
+      } else if ($("#settings-drawer").classList.contains("open")) {
+        toggleDrawer(false);
+      }
+    }
+  });
+
+  // 1-second local elapsed timer tick
+  window.setInterval(tickRunningTimers, 1000);
 
   // Window controls
   $("#btn-mini").onclick = () => invoke("switch_to_mini");
@@ -268,17 +700,66 @@ async function init() {
   $("#btn-max").onclick = () => invoke("toggle_maximize_main");
   $("#btn-close").onclick = () => invoke("hide_to_tray");
 
-  // Drawer controls
+  // Drawer & Modal controls
   $("#btn-settings").onclick = () => toggleDrawer(true);
+  $("#btn-today-report").onclick = () => openTodayReportModal();
   $("#btn-close-drawer").onclick = () => toggleDrawer(false);
   $("#drawer-backdrop").onclick = () => toggleDrawer(false);
+  $("#btn-close-modal").onclick = () => closeUpdateModal();
+  $("#btn-modal-secondary").onclick = () => closeUpdateModal();
+  $("#modal-backdrop").onclick = () => closeUpdateModal();
+
+  $("#btn-modal-primary").onclick = async () => {
+    if (!pendingDownloadUrl) return;
+    const btn = $<HTMLButtonElement>("#btn-modal-primary");
+    btn.disabled = true;
+    btn.textContent = "正在下载安装包...";
+    try {
+      const msg = await invoke<string>("install_update", {
+        downloadUrl: pendingDownloadUrl,
+      });
+      showToast(`✅ ${msg}`, 5000);
+      closeUpdateModal();
+    } catch (err) {
+      showToast(`⚠️ ${String(err)}`, 5000);
+      btn.disabled = false;
+      btn.textContent = "重新下载并更新";
+    }
+  };
+
+  $("#toggle-autoupdate").onchange = (e) => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.settings);
+    next.autoCheckUpdate = (e.target as HTMLInputElement).checked;
+    invoke("update_settings", { settings: next });
+  };
+
+  $("#btn-check-update").onclick = () => runCheckUpdate(false);
+
+  $("#btn-view-changelog").onclick = async () => {
+    const md = await invoke<string>("get_changelog");
+    toggleDrawer(false);
+    openChangelogModal(md);
+  };
+
+  $("#btn-install-vscode").onclick = async () => {
+    const btn = $<HTMLButtonElement>("#btn-install-vscode");
+    btn.disabled = true;
+    btn.textContent = "安装中...";
+    try {
+      const msg = await invoke<string>("install_vscode_extension");
+      showToast(`✅ ${msg}`, 4800);
+      btn.textContent = "✅ 已安装 VS Code 增强扩展（点击重装）";
+    } catch (err) {
+      showToast(`⚠️ ${String(err)}`, 4800);
+      btn.textContent = "⚡ 一键安装 VS Code 增强扩展";
+    } finally {
+      btn.disabled = false;
+    }
+  };
   $("#btn-cancel-sleep").onclick = () => {
     cancelSleepCountdown();
     showToast("已取消自动休眠");
-  };
-
-  $("#toggle-demo").onchange = (e) => {
-    invoke("set_demo_mode", { enabled: (e.target as HTMLInputElement).checked });
   };
 
   $("#toggle-sound").onchange = (e) => {
@@ -295,6 +776,13 @@ async function init() {
     next.autoStart = (e.target as HTMLInputElement).checked;
     invoke("update_settings", { settings: next });
     showToast(next.autoStart ? "已开启随 Windows 启动" : "已关闭开机自启");
+  };
+
+  $("#select-dismiss").onchange = (e) => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.settings);
+    next.autoDismissSecs = Number((e.target as HTMLSelectElement).value);
+    invoke("update_settings", { settings: next });
   };
 
   $("#select-action").onchange = (e) => {
@@ -321,59 +809,10 @@ async function init() {
     }
   };
 
-  $("#btn-demo-done").onclick = () => {
-    if (!currentSnapshot) return;
-    const nextDone = !currentSnapshot.settings.demoAllDone;
-    invoke("set_demo_all_done", { allDone: nextDone });
-    if (nextDone) {
-      launchConfetti();
-      if (currentSnapshot.settings.soundEnabled) playVictoryChime(true);
-    }
-  };
-
   $("#btn-clear-done").onclick = () => {
     cancelSleepCountdown();
     invoke("clear_completed_tasks");
     showToast("已清除已完成任务");
-  };
-
-  $("#btn-push-test").onclick = async () => {
-    testCounter += 1;
-    const id = `test:compile:${testCounter}`;
-    await invoke("upsert_task", {
-      task: {
-        id,
-        category: "compile_code",
-        sourceApp: "IntelliJ IDEA",
-        title: "编译代码",
-        status: "running",
-        progress: 35,
-      },
-    });
-    setTimeout(() => {
-      invoke("upsert_task", {
-        task: {
-          id,
-          category: "compile_code",
-          sourceApp: "IntelliJ IDEA",
-          title: "编译代码",
-          status: "running",
-          progress: 78,
-        },
-      });
-    }, 1500);
-    setTimeout(() => {
-      invoke("upsert_task", {
-        task: {
-          id,
-          category: "compile_code",
-          sourceApp: "IntelliJ IDEA",
-          title: "编译代码",
-          status: "done",
-          progress: 100,
-        },
-      });
-    }, 3000);
   };
 
   $("#btn-all-on").onclick = () => {
@@ -397,6 +836,16 @@ async function init() {
 
   await listen<TaskCompletedEvent>("task-completed", (event) => {
     const ev = event.payload;
+    if (ev.failed) {
+      if (currentSnapshot?.settings.soundEnabled) {
+        playFailureTone();
+      }
+      if (ev.action !== "none") {
+        showToast(`⚠️ ${ev.title}（${ev.sourceApp}）执行失败`, 4600);
+      }
+      return;
+    }
+
     launchConfetti();
     if (currentSnapshot?.settings.soundEnabled) {
       playVictoryChime(ev.allDone);
@@ -405,12 +854,20 @@ async function init() {
       showToast(`🎉 ${ev.title}（${ev.sourceApp}）已抵达终点！`, 4200);
     }
     if (ev.action === "sleep_after_countdown" && ev.allDone) {
+      invoke("switch_to_main");
       startSleepCountdown();
     }
   });
 
   const initial = await invoke<AppSnapshot>("get_snapshot");
   render(initial);
+
+  // Silent auto-update check 4 seconds after startup if enabled
+  if (initial.settings.autoCheckUpdate !== false) {
+    window.setTimeout(() => {
+      runCheckUpdate(true);
+    }, 4000);
+  }
 }
 
 init();

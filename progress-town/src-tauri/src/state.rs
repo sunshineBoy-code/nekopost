@@ -1,6 +1,7 @@
 use crate::models::{
-    AppSettings, AppSnapshot, CompletionAction, PersistedData, SystemStats, TaskCategory,
-    TaskCompletedEvent, TaskInput, TaskItem, TaskStatus,
+    AppSettings, AppSnapshot, CompletionAction, ConnectedIde, HeartbeatInput, PersistedData,
+    SystemStats, TaskCategory, TaskCompletedEvent, TaskHistoryEntry, TaskInput, TaskItem,
+    TaskStatus, TodayReport,
 };
 use chrono::Local;
 use std::collections::{HashMap, HashSet};
@@ -9,15 +10,27 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub const API_PORT: u16 = 47821;
-pub const APP_VERSION: &str = "0.2.0";
+pub const APP_VERSION: &str = "0.0.1";
+const TASK_TTL_SECS: i64 = 30 * 60;
+const IDE_HEARTBEAT_TTL_SECS: i64 = 90;
+const MAX_HISTORY_ENTRIES: usize = 20;
+
+struct IdeHeartbeatEntry {
+    projects: HashMap<String, i64>,
+    last_seen: i64,
+}
 
 struct InnerState {
     real_tasks: HashMap<String, TaskItem>,
-    counted_completed_ids: HashSet<String>,
+    counted_terminal_ids: HashSet<String>,
+    ide_heartbeats: HashMap<String, IdeHeartbeatEntry>,
     settings: AppSettings,
     stats: SystemStats,
     date: String,
     completed_today: u32,
+    failed_today: u32,
+    total_duration_secs: u64,
+    history_today: Vec<TaskHistoryEntry>,
     storage_path: PathBuf,
 }
 
@@ -31,6 +44,10 @@ fn today_str() -> String {
 
 fn now_ts() -> i64 {
     Local::now().timestamp()
+}
+
+fn now_hm() -> String {
+    Local::now().format("%H:%M").to_string()
 }
 
 fn default_storage_path() -> PathBuf {
@@ -47,15 +64,28 @@ impl AppState {
         let storage_path = default_storage_path();
         let today = today_str();
         let mut settings = AppSettings::default();
-        let mut completed_today = 7;
+        let mut completed_today = 0;
+        let mut failed_today = 0;
+        let mut total_duration_secs = 0;
+        let mut history_today = Vec::new();
 
         if let Ok(raw) = fs::read_to_string(&storage_path) {
             if let Ok(saved) = serde_json::from_str::<PersistedData>(&raw) {
                 settings = saved.settings;
+                for key in ["build", "test", "deps", "index", "run"] {
+                    settings
+                        .enabled_categories
+                        .entry(key.to_string())
+                        .or_insert(true);
+                }
+                for ide in ["VS Code", "IntelliJ IDEA"] {
+                    settings.enabled_ides.entry(ide.to_string()).or_insert(true);
+                }
                 if saved.date == today {
                     completed_today = saved.completed_today;
-                } else {
-                    completed_today = 0;
+                    failed_today = saved.failed_today;
+                    total_duration_secs = saved.total_duration_secs;
+                    history_today = saved.history_today;
                 }
             }
         }
@@ -63,7 +93,8 @@ impl AppState {
         Self {
             inner: Mutex::new(InnerState {
                 real_tasks: HashMap::new(),
-                counted_completed_ids: HashSet::new(),
+                counted_terminal_ids: HashSet::new(),
+                ide_heartbeats: HashMap::new(),
                 settings,
                 stats: SystemStats {
                     cpu_percent: 12,
@@ -71,6 +102,9 @@ impl AppState {
                 },
                 date: today,
                 completed_today,
+                failed_today,
+                total_duration_secs,
+                history_today,
                 storage_path,
             }),
         }
@@ -81,6 +115,9 @@ impl AppState {
             settings: state.settings.clone(),
             date: state.date.clone(),
             completed_today: state.completed_today,
+            failed_today: state.failed_today,
+            total_duration_secs: state.total_duration_secs,
+            history_today: state.history_today.clone(),
         };
         if let Ok(json) = serde_json::to_string_pretty(&payload) {
             let _ = fs::write(&state.storage_path, json);
@@ -92,9 +129,45 @@ impl AppState {
         if state.date != today {
             state.date = today;
             state.completed_today = 0;
-            state.counted_completed_ids.clear();
+            state.failed_today = 0;
+            state.total_duration_secs = 0;
+            state.history_today.clear();
+            state.counted_terminal_ids.clear();
             Self::persist_locked(state);
         }
+    }
+
+    fn push_history_locked(
+        state: &mut InnerState,
+        title: String,
+        source_app: String,
+        project: Option<String>,
+        category: TaskCategory,
+        status: TaskStatus,
+        duration_secs: u64,
+    ) {
+        if status == TaskStatus::Done {
+            state.completed_today += 1;
+        } else if status == TaskStatus::Failed {
+            state.failed_today += 1;
+        }
+        state.total_duration_secs = state.total_duration_secs.saturating_add(duration_secs);
+        state.history_today.insert(
+            0,
+            TaskHistoryEntry {
+                title,
+                source_app,
+                project,
+                category,
+                status,
+                duration_secs,
+                finished_at: now_hm(),
+            },
+        );
+        if state.history_today.len() > MAX_HISTORY_ENTRIES {
+            state.history_today.truncate(MAX_HISTORY_ENTRIES);
+        }
+        Self::persist_locked(state);
     }
 
     pub fn update_stats(&self, cpu_percent: u32, mem_percent: u32) {
@@ -104,34 +177,144 @@ impl AppState {
         }
     }
 
+    pub fn record_heartbeat(&self, input: HeartbeatInput) {
+        if let Ok(mut state) = self.inner.lock() {
+            let now = now_ts();
+            let entry = state
+                .ide_heartbeats
+                .entry(input.source_app)
+                .or_insert_with(|| IdeHeartbeatEntry {
+                    projects: HashMap::new(),
+                    last_seen: now,
+                });
+            entry.last_seen = now;
+            if let Some(proj) = input.project.filter(|p| !p.trim().is_empty()) {
+                entry.projects.insert(proj, now);
+            }
+        }
+    }
+
+    pub fn save_mini_position(&self, x: i32, y: i32) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.settings.mini_x = Some(x);
+            state.settings.mini_y = Some(y);
+            Self::persist_locked(&state);
+        }
+    }
+
+    pub fn mini_position(&self) -> (Option<i32>, Option<i32>) {
+        if let Ok(state) = self.inner.lock() {
+            return (state.settings.mini_x, state.settings.mini_y);
+        }
+        (None, None)
+    }
+
+    pub fn toggle_sound(&self) -> bool {
+        if let Ok(mut state) = self.inner.lock() {
+            state.settings.sound_enabled = !state.settings.sound_enabled;
+            Self::persist_locked(&state);
+            return state.settings.sound_enabled;
+        }
+        true
+    }
+
+    pub fn maintenance_tick(&self) {
+        if let Ok(mut state) = self.inner.lock() {
+            Self::roll_date_if_needed(&mut state);
+            let now = now_ts();
+            let dismiss_secs = state.settings.auto_dismiss_secs as i64;
+
+            state.real_tasks.retain(|_, task| match task.status {
+                TaskStatus::Running => now - task.updated_at <= TASK_TTL_SECS,
+                TaskStatus::Done => dismiss_secs == 0 || (now - task.updated_at) < dismiss_secs,
+                TaskStatus::Failed => true,
+            });
+
+            state.ide_heartbeats.retain(|_, entry| {
+                entry
+                    .projects
+                    .retain(|_, seen| now - *seen <= IDE_HEARTBEAT_TTL_SECS);
+                now - entry.last_seen <= IDE_HEARTBEAT_TTL_SECS
+            });
+        }
+    }
+
     pub fn upsert_real_task(&self, input: TaskInput) -> Option<TaskCompletedEvent> {
         let mut state = self.inner.lock().ok()?;
         Self::roll_date_if_needed(&mut state);
+        let now = now_ts();
         let clamped = input.progress.map(|p| p.clamp(0.0, 100.0));
         let is_done = input.status == TaskStatus::Done;
-        let mut newly_completed = false;
+        let is_failed = input.status == TaskStatus::Failed;
+        let mut newly_finished = false;
 
-        if is_done && !state.counted_completed_ids.contains(&input.id) {
-            state.counted_completed_ids.insert(input.id.clone());
-            state.completed_today += 1;
-            newly_completed = true;
-            Self::persist_locked(&state);
+        if input.source_app == "VS Code" || input.source_app == "IntelliJ IDEA" {
+            let entry = state
+                .ide_heartbeats
+                .entry(input.source_app.clone())
+                .or_insert_with(|| IdeHeartbeatEntry {
+                    projects: HashMap::new(),
+                    last_seen: now,
+                });
+            entry.last_seen = now;
+            if let Some(ref proj) = input.project {
+                if !proj.trim().is_empty() {
+                    entry.projects.insert(proj.clone(), now);
+                }
+            }
+        }
+
+        let started_at = if let Some(explicit) = input.started_at {
+            explicit
+        } else if let Some(prev) = state.real_tasks.get(&input.id) {
+            if prev.status == TaskStatus::Running || input.status != TaskStatus::Running {
+                prev.started_at
+            } else {
+                now
+            }
+        } else {
+            now
+        };
+
+        if input.status == TaskStatus::Running {
+            state.counted_terminal_ids.remove(&input.id);
+            if state.settings.auto_dismiss_secs == 0 {
+                state
+                    .real_tasks
+                    .retain(|k, t| k == &input.id || t.status != TaskStatus::Done);
+            }
+        } else if (is_done || is_failed) && !state.counted_terminal_ids.contains(&input.id) {
+            state.counted_terminal_ids.insert(input.id.clone());
+            let duration = (now - started_at).max(1) as u64;
+            Self::push_history_locked(
+                &mut state,
+                input.title.clone(),
+                input.source_app.clone(),
+                input.project.clone(),
+                input.category.clone(),
+                input.status.clone(),
+                duration,
+            );
+            newly_finished = true;
         }
 
         let item = TaskItem {
             id: input.id.clone(),
             category: input.category,
             source_app: input.source_app.clone(),
+            project: input.project,
             title: input.title.clone(),
+            detail: input.detail,
             status: input.status,
             progress: if is_done { Some(100.0) } else { clamped },
-            updated_at: now_ts(),
+            started_at,
+            updated_at: now,
             is_demo: false,
         };
 
         state.real_tasks.insert(input.id.clone(), item);
 
-        if newly_completed {
+        if newly_finished {
             let all_done = !state.real_tasks.is_empty()
                 && state
                     .real_tasks
@@ -142,6 +325,7 @@ impl AppState {
                 title: input.title,
                 source_app: input.source_app,
                 all_done,
+                failed: is_failed,
                 action: state.settings.completion_action.clone(),
             });
         }
@@ -154,54 +338,56 @@ impl AppState {
         }
     }
 
-    pub fn clear_completed_tasks(&self) {
-        if let Ok(mut state) = self.inner.lock() {
-            state.real_tasks.retain(|_, t| t.status != TaskStatus::Done);
-            state.settings.demo_all_done = false;
-            Self::persist_locked(&state);
-        }
-    }
-
-    /// Replace all tasks matching a given prefix (used by polling adapters like Steam / Win32)
-    pub fn sync_adapter_tasks(&self, prefix: &str, active: Vec<TaskInput>) -> Vec<TaskCompletedEvent> {
+    pub fn sync_proc_tasks(&self, active: Vec<TaskInput>) -> Vec<TaskCompletedEvent> {
         let mut completed_events = Vec::new();
         if let Ok(mut state) = self.inner.lock() {
             Self::roll_date_if_needed(&mut state);
-            let active_ids: HashSet<String> = active.iter().map(|t| t.id.clone()).collect();
             let now = now_ts();
+            let active_ids: HashSet<String> = active.iter().map(|t| t.id.clone()).collect();
 
             let existing_keys: Vec<String> = state
                 .real_tasks
                 .keys()
-                .filter(|k| k.starts_with(prefix))
+                .filter(|k| k.starts_with("proc:"))
                 .cloned()
                 .collect();
 
             for key in existing_keys {
                 if !active_ids.contains(&key) {
-                    let mut should_remove = false;
-                    let mut mark_done = false;
-                    let mut done_title = String::new();
-                    let mut done_source = String::new();
-                    if let Some(t) = state.real_tasks.get(&key) {
+                    let finish_info = state.real_tasks.get(&key).and_then(|t| {
                         if t.status == TaskStatus::Running {
-                            mark_done = true;
-                            done_title = t.title.clone();
-                            done_source = t.source_app.clone();
-                        } else if now - t.updated_at > 60 {
-                            should_remove = true;
+                            Some((
+                                t.title.clone(),
+                                t.source_app.clone(),
+                                t.project.clone(),
+                                t.category.clone(),
+                                t.started_at,
+                            ))
+                        } else {
+                            None
                         }
-                    }
-                    if mark_done {
+                    });
+                    if let Some((done_title, done_source, done_project, done_cat, started_at)) =
+                        finish_info
+                    {
                         if let Some(t) = state.real_tasks.get_mut(&key) {
                             t.status = TaskStatus::Done;
                             t.progress = Some(100.0);
+                            t.detail = Some("已完成".to_string());
                             t.updated_at = now;
                         }
-                        if !state.counted_completed_ids.contains(&key) {
-                            state.counted_completed_ids.insert(key.clone());
-                            state.completed_today += 1;
-                            Self::persist_locked(&state);
+                        if !state.counted_terminal_ids.contains(&key) {
+                            state.counted_terminal_ids.insert(key.clone());
+                            let duration = (now - started_at).max(1) as u64;
+                            Self::push_history_locked(
+                                &mut state,
+                                done_title.clone(),
+                                done_source.clone(),
+                                done_project,
+                                done_cat,
+                                TaskStatus::Done,
+                                duration,
+                            );
                             let all_done = state
                                 .real_tasks
                                 .values()
@@ -211,39 +397,54 @@ impl AppState {
                                 title: done_title,
                                 source_app: done_source,
                                 all_done,
+                                failed: false,
                                 action: state.settings.completion_action.clone(),
                             });
                         }
-                    } else if should_remove {
-                        state.real_tasks.remove(&key);
                     }
                 }
             }
 
             for input in active {
-                let clamped = input.progress.map(|p| p.clamp(0.0, 100.0));
-                let is_done = input.status == TaskStatus::Done;
-                if is_done && !state.counted_completed_ids.contains(&input.id) {
-                    state.counted_completed_ids.insert(input.id.clone());
-                    state.completed_today += 1;
-                    Self::persist_locked(&state);
-                    completed_events.push(TaskCompletedEvent {
-                        task_id: input.id.clone(),
-                        title: input.title.clone(),
-                        source_app: input.source_app.clone(),
-                        all_done: false,
-                        action: state.settings.completion_action.clone(),
-                    });
+                let has_plugin_task = state.real_tasks.values().any(|t| {
+                    !t.id.starts_with("proc:")
+                        && t.status == TaskStatus::Running
+                        && t.source_app == input.source_app
+                        && t.category == input.category
+                });
+                if has_plugin_task {
+                    continue;
                 }
+
+                if input.status == TaskStatus::Running {
+                    state.counted_terminal_ids.remove(&input.id);
+                    if state.settings.auto_dismiss_secs == 0 {
+                        state
+                            .real_tasks
+                            .retain(|k, t| k == &input.id || t.status != TaskStatus::Done);
+                    }
+                }
+
+                let started_at = if let Some(explicit) = input.started_at {
+                    explicit
+                } else if let Some(prev) = state.real_tasks.get(&input.id) {
+                    prev.started_at
+                } else {
+                    now
+                };
+
                 state.real_tasks.insert(
                     input.id.clone(),
                     TaskItem {
                         id: input.id,
                         category: input.category,
                         source_app: input.source_app,
+                        project: input.project,
                         title: input.title,
+                        detail: input.detail,
                         status: input.status,
-                        progress: if is_done { Some(100.0) } else { clamped },
+                        progress: input.progress.map(|p| p.clamp(0.0, 100.0)),
+                        started_at,
                         updated_at: now,
                         is_demo: false,
                     },
@@ -253,9 +454,24 @@ impl AppState {
         completed_events
     }
 
+    pub fn clear_completed_tasks(&self) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.real_tasks.retain(|_, t| t.status != TaskStatus::Done);
+            Self::persist_locked(&state);
+        }
+    }
+
     pub fn update_settings(&self, new_settings: AppSettings) {
         if let Ok(mut state) = self.inner.lock() {
+            let saved_x = state.settings.mini_x;
+            let saved_y = state.settings.mini_y;
             state.settings = new_settings;
+            if state.settings.mini_x.is_none() {
+                state.settings.mini_x = saved_x;
+            }
+            if state.settings.mini_y.is_none() {
+                state.settings.mini_y = saved_y;
+            }
             Self::persist_locked(&state);
         }
     }
@@ -270,74 +486,11 @@ impl AppState {
         (CompletionAction::None, String::new())
     }
 
-    pub fn set_demo_mode(&self, enabled: bool) {
-        if let Ok(mut state) = self.inner.lock() {
-            state.settings.demo_mode = enabled;
-            if !enabled {
-                state.settings.demo_all_done = false;
-            }
-            Self::persist_locked(&state);
-        }
-    }
-
-    pub fn set_demo_all_done(&self, all_done: bool) {
-        if let Ok(mut state) = self.inner.lock() {
-            state.settings.demo_all_done = all_done;
-            Self::persist_locked(&state);
-        }
-    }
-
-    fn build_demo_tasks(all_done: bool) -> Vec<TaskItem> {
-        let now = now_ts();
-        let status = if all_done {
-            TaskStatus::Done
-        } else {
-            TaskStatus::Running
-        };
-
-        vec![
-            TaskItem {
-                id: "demo:download_game".to_string(),
-                category: TaskCategory::DownloadGame,
-                source_app: "Steam".to_string(),
-                title: "下载游戏".to_string(),
-                status: status.clone(),
-                progress: Some(if all_done { 100.0 } else { 78.0 }),
-                updated_at: now,
-                is_demo: true,
-            },
-            TaskItem {
-                id: "demo:export_video".to_string(),
-                category: TaskCategory::ExportVideo,
-                source_app: "剪映 / Premiere".to_string(),
-                title: "导出视频".to_string(),
-                status: status.clone(),
-                progress: Some(if all_done { 100.0 } else { 46.0 }),
-                updated_at: now,
-                is_demo: true,
-            },
-            TaskItem {
-                id: "demo:backup_photo".to_string(),
-                category: TaskCategory::BackupPhoto,
-                source_app: "资源管理器".to_string(),
-                title: "备份照片".to_string(),
-                status,
-                progress: Some(if all_done { 100.0 } else { 62.0 }),
-                updated_at: now,
-                is_demo: true,
-            },
-        ]
-    }
-
     pub fn snapshot(&self) -> AppSnapshot {
         let mut state = self.inner.lock().unwrap();
         Self::roll_date_if_needed(&mut state);
 
         let mut tasks: Vec<TaskItem> = state.real_tasks.values().cloned().collect();
-
-        if tasks.is_empty() && state.settings.demo_mode {
-            tasks = Self::build_demo_tasks(state.settings.demo_all_done);
-        }
 
         let enabled_cats = &state.settings.enabled_categories;
         let enabled_ides = &state.settings.enabled_ides;
@@ -347,38 +500,50 @@ impl AppState {
             if !cat_ok {
                 return false;
             }
-            if t.category == TaskCategory::CompileCode {
-                if let Some(ide_ok) = enabled_ides.get(&t.source_app) {
-                    return *ide_ok;
-                }
-                return enabled_ides.values().any(|&v| v);
+            if let Some(ide_ok) = enabled_ides.get(&t.source_app) {
+                return *ide_ok;
             }
             true
         });
 
-        tasks.sort_by_key(|t| match t.category {
-            TaskCategory::DownloadGame => 0,
-            TaskCategory::ExportVideo => 1,
-            TaskCategory::BackupPhoto => 2,
-            TaskCategory::ExtractFile => 3,
-            TaskCategory::InstallApp => 4,
-            TaskCategory::CompileCode => 5,
+        tasks.sort_by_key(|t| {
+            let cat_order = match t.category {
+                TaskCategory::Build => 0,
+                TaskCategory::Test => 1,
+                TaskCategory::Deps => 2,
+                TaskCategory::Index => 3,
+                TaskCategory::Run => 4,
+            };
+            (cat_order, t.started_at)
         });
 
-        let completed_today = if state.real_tasks.is_empty()
-            && state.settings.demo_mode
-            && state.settings.demo_all_done
-        {
-            state.completed_today + tasks.len() as u32
-        } else {
-            state.completed_today
-        };
+        let mut connected_ides: Vec<ConnectedIde> = state
+            .ide_heartbeats
+            .iter()
+            .map(|(name, entry)| {
+                let mut projects: Vec<String> = entry.projects.keys().cloned().collect();
+                projects.sort();
+                ConnectedIde {
+                    name: name.clone(),
+                    projects,
+                    last_seen: entry.last_seen,
+                }
+            })
+            .collect();
+        connected_ides.sort_by(|a, b| a.name.cmp(&b.name));
 
         AppSnapshot {
             tasks,
             settings: state.settings.clone(),
             stats: state.stats.clone(),
-            completed_today,
+            completed_today: state.completed_today,
+            today_report: TodayReport {
+                completed: state.completed_today,
+                failed: state.failed_today,
+                total_duration_secs: state.total_duration_secs,
+                history: state.history_today.clone(),
+            },
+            connected_ides,
             api_port: API_PORT,
             version: APP_VERSION.to_string(),
         }

@@ -18,12 +18,14 @@ body {
 .pixel-svg {
   image-rendering: pixelated;
   display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .mini-wrap {
   width: 100%;
   height: 100%;
-  padding: 4px 10px 10px;
+  padding: 2px 10px 10px;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -32,8 +34,8 @@ body {
 /* Rooftop pixel garden sprouting from top edge */
 .rooftop {
   position: relative;
-  height: 54px;
-  margin: 0 14px -2px;
+  height: 52px;
+  margin: 0 18px -2px;
   z-index: 2;
   display: flex;
   flex-direction: column;
@@ -44,98 +46,214 @@ body {
 .roof-buildings {
   display: flex;
   align-items: flex-end;
-  justify-content: space-around;
-  padding: 0 10px;
-  margin-bottom: -2px;
+  justify-content: space-between;
+  padding: 0 8px;
+  margin-bottom: -3px;
 }
 
 .roof-bldg {
-  width: 56px;
-  height: 48px;
+  width: 48px;
+  height: 43px;
+  flex: none;
+}
+
+.roof-deco {
+  flex: none;
+}
+
+.roof-tree {
+  width: 22px;
+  height: 29px;
+}
+
+.roof-bush {
+  width: 22px;
+  height: 15px;
+}
+
+.roof-mill {
+  width: 26px;
+  height: 33px;
+}
+
+.mini-mill-blades {
+  transform-origin: 11px 11px;
+  animation: mini-spin 12s linear infinite;
+}
+
+@keyframes mini-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .roof-grass {
-  height: 7px;
-  border-radius: 4px 4px 0 0;
-  background: linear-gradient(180deg, #83c95f 0 65%, #a86b49 65% 100%);
+  height: 8px;
+  border-radius: 5px 5px 0 0;
+  background: linear-gradient(180deg, #86cf62 0 60%, #b5734e 60% 100%);
   border: 1.5px solid #284036;
   border-bottom: none;
+  box-shadow: inset 0 1.5px 0 #a8e67e;
 }
 
 /* Cream rounded mini widget */
 .mini-card {
   position: relative;
-  background: #fffcf3;
-  border: 1.5px solid #d5ceba;
-  border-radius: 16px;
-  padding: 12px 16px;
-  box-shadow: 0 10px 24px rgba(13, 24, 38, 0.34);
-  min-height: 152px;
+  background: rgba(255, 252, 243, 0.97);
+  border: 2px solid #2e463c;
+  border-radius: 15px;
+  padding: 9px 14px 12px;
+  box-shadow: 0 10px 26px rgba(13, 24, 38, 0.34), 0 3px 0 rgba(28, 48, 40, 0.22);
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  gap: 8px;
+  transition: border-color 0.35s ease, box-shadow 0.35s ease;
+}
+
+.mini-card.all-done {
+  border-color: #d9a520;
+  box-shadow: 0 10px 26px rgba(13, 24, 38, 0.36), 0 0 0 2px rgba(255, 216, 102, 0.35);
+}
+
+/* Compact header inside mini card */
+.mini-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed #e2dbc6;
+  cursor: grab;
+}
+
+.mini-brand {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mini-logo {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  image-rendering: pixelated;
+  display: block;
+}
+
+.mini-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #1d322a;
+}
+
+.mini-ide-pill {
+  font-size: 10px;
+  font-weight: 700;
+  color: #6b8076;
+  background: #f1ecdd;
+  padding: 1.5px 7px;
+  border-radius: 99px;
+}
+
+.mini-ide-pill.online {
+  color: #1c764f;
+  background: #e3f4ea;
 }
 
 .expand-btn {
-  position: absolute;
-  top: 6px;
-  right: 10px;
-  border: none;
+  border: 1px solid #d7d0bc;
   border-radius: 6px;
-  background: #f1ebda;
-  color: #2d4d40;
+  background: #f8f4e7;
+  color: #29493c;
   font-size: 11px;
   font-weight: 700;
-  padding: 3px 7px;
+  padding: 2px 8px;
   cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.16s ease;
-  z-index: 5;
-}
-
-.mini-card:hover .expand-btn {
-  opacity: 1;
+  transition: background 0.15s ease;
 }
 
 .expand-btn:hover {
-  background: #dfebdf;
+  background: #e3f0e7;
+  border-color: #9dc4ab;
 }
 
 .mini-rows {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 
 .mini-row {
   display: grid;
-  grid-template-columns: 74px 1fr 58px;
-  align-items: center;
+  grid-template-columns: 116px 1fr 54px;
+  align-items: end;
   gap: 10px;
-  height: 34px;
+  height: 40px;
+}
+
+.mini-info {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  padding-bottom: 2px;
+}
+
+.mini-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.mini-ide-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.mini-ide-dot.vs {
+  background: #2b8ae2;
+}
+
+.mini-ide-dot.ij {
+  background: #d63f6e;
 }
 
 .mini-name {
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 12.5px;
+  font-weight: 800;
   color: #1f332c;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.mini-sub {
+  font-size: 10.5px;
+  color: #6b8076;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+  padding-left: 12px;
+}
+
 .mini-rail-wrap {
   position: relative;
-  height: 28px;
+  height: 36px;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
+  padding-bottom: 4px;
 }
 
 .mini-rail {
   width: 100%;
   height: 8px;
   border-radius: 99px;
-  background: #e7e4d9;
+  background: #ede3cb;
+  border: 1.5px solid rgba(44, 67, 57, 0.5);
   overflow: hidden;
 }
 
@@ -148,24 +266,24 @@ body {
 }
 
 .mini-row.indeterminate .mini-fill {
-  width: 100%;
+  width: var(--p);
   background: repeating-linear-gradient(
     120deg,
     var(--ink) 0 8px,
     var(--ink-light) 8px 16px
   );
-  opacity: 0.72;
 }
 
 .mini-runner {
   position: absolute;
   left: var(--p);
-  bottom: 6px;
+  bottom: 11px;
   transform: translateX(-50%);
-  width: 30px;
-  height: 25px;
+  width: 34px;
+  height: 28px;
   transition: left 0.5s ease;
   animation: mini-hop 0.45s infinite alternate ease-in-out;
+  pointer-events: none;
 }
 
 .mini-row.done .mini-runner {
@@ -173,8 +291,13 @@ body {
   animation: none;
 }
 
-.mini-row.indeterminate .mini-runner {
-  left: 20%;
+.mini-row.failed .mini-fill {
+  background: #d45b52;
+}
+
+.mini-row.failed .mini-runner {
+  animation: none;
+  filter: grayscale(0.45);
 }
 
 @keyframes mini-hop {
@@ -188,19 +311,35 @@ body {
 
 .mini-val {
   text-align: right;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 800;
   color: #263b34;
+  font-variant-numeric: tabular-nums;
+  padding-bottom: 2px;
 }
 
 .mini-val.done {
   color: #258d5c;
-  font-size: 13px;
+  font-size: 12.5px;
+}
+
+.mini-val.failed {
+  color: #c93b32;
+  font-size: 12.5px;
 }
 
 .mini-empty {
   text-align: center;
-  font-size: 13px;
-  color: #5b7167;
-  padding: 18px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #556c62;
+  padding: 10px 0 6px;
+}
+
+.mini-more {
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: #5d7369;
+  margin-top: -2px;
 }

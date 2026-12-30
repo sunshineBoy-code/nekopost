@@ -1,16 +1,84 @@
-use crate::models::{CompletionAction, TaskCategory, TaskCompletedEvent, TaskInput, TaskStatus};
+use crate::models::{
+    CompletionAction, HeartbeatInput, TaskCategory, TaskCompletedEvent, TaskInput, TaskStatus,
+};
 use crate::state::{AppState, API_PORT};
-use std::fs;
-use std::path::{Path, PathBuf};
+use chrono::Local;
+use std::collections::{HashMap, HashSet};
 use std::process::Command;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
-use sysinfo::System;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tauri::{AppHandle, Emitter};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+const SUBPROCESS_DEBOUNCE_SECS: i64 = 3;
+
+fn build_webhook_payload(title: &str, source_app: &str) -> String {
+    let msg = format!("🎉 码猫驿站：{}（{}）已完成！", title, source_app);
+    serde_json::json!({
+        "msg_type": "text",
+        "msgtype": "text",
+        "content": { "text": msg },
+        "text": { "content": msg },
+        "title": "码猫驿站 · 任务完成",
+        "desp": msg,
+    })
+    .to_string()
+}
+
+pub fn send_webhook_sync(url: &str, title: &str, source_app: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://")) {
+        return Err("请输入以 http:// 或 https:// 开头的有效 Webhook 地址".to_string());
+    }
+    let payload = build_webhook_payload(title, source_app);
+
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-sS",
+        "-m",
+        "8",
+        "-o",
+        "NUL",
+        "-w",
+        "%{http_code}",
+        "-X",
+        "POST",
+        "-H",
+        "Content-Type: application/json",
+        "-d",
+        &payload,
+        trimmed,
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    match cmd.output() {
+        Ok(out) if out.status.success() => {
+            let code = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if code.starts_with('2') {
+                Ok(format!("推送成功（HTTP {}）", code))
+            } else {
+                Err(format!("Webhook 返回异常状态码：HTTP {}", code))
+            }
+        }
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(if err.is_empty() {
+                "Webhook 请求失败".to_string()
+            } else {
+                format!("Webhook 请求失败：{}", err)
+            })
+        }
+        Err(e) => Err(format!("无法调用 curl.exe：{}", e)),
+    }
+}
 
 pub fn fire_webhook_async(url: String, title: String, source_app: String) {
     let trimmed = url.trim().to_string();
@@ -18,65 +86,106 @@ pub fn fire_webhook_async(url: String, title: String, source_app: String) {
         return;
     }
     thread::spawn(move || {
-        // Universal JSON body compatible with Feishu / DingTalk / WeCom / custom webhooks
-        let msg = format!("🎉 进度小镇：{}（{}）已完成！", title, source_app);
-        let payload = serde_json::json!({
-            "msg_type": "text",
-            "msgtype": "text",
-            "content": { "text": msg },
-            "text": { "content": msg },
-            "title": "进度小镇 · 任务完成",
-            "desp": msg,
-        })
-        .to_string();
-
-        let mut cmd = Command::new("curl.exe");
-        cmd.args([
-            "-sS",
-            "-m",
-            "8",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "-d",
-            &payload,
-            &trimmed,
-        ]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let _ = cmd.output();
+        let _ = send_webhook_sync(&trimmed, &title, &source_app);
     });
+}
+
+pub fn send_windows_toast_async(title: String, body: String) {
+    #[cfg(windows)]
+    {
+        thread::spawn(move || {
+            use std::os::windows::process::CommandExt;
+            let esc = |s: &str| {
+                s.replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('"', "&quot;")
+                    .replace('\'', "&apos;")
+            };
+            let t = esc(&title);
+            let b = esc(&body);
+            let script = format!(
+                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
+                 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null; \
+                 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+                 $xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>'); \
+                 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('com.progresstown.desktop').Show($toast);",
+                t, b
+            );
+            let _ = Command::new("powershell.exe")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        });
+    }
 }
 
 pub fn handle_completion_event(app: &AppHandle, state: &AppState, ev: TaskCompletedEvent) {
     let _ = app.emit("task-completed", ev.clone());
     let (action, webhook_url) = state.webhook_config();
-    if action == CompletionAction::Webhook && !webhook_url.trim().is_empty() {
+
+    // Show native Windows Toast when main window is hidden/minimized and action is not silent
+    if action != CompletionAction::None {
+        use tauri::Manager;
+        let main_visible = app
+            .get_webview_window("main")
+            .and_then(|w| {
+                let vis = w.is_visible().unwrap_or(false);
+                let min = w.is_minimized().unwrap_or(false);
+                Some(vis && !min)
+            })
+            .unwrap_or(false);
+        if !main_visible {
+            let toast_title = if ev.failed {
+                format!("码猫驿站 · 任务失败（{}）", ev.source_app)
+            } else {
+                format!("码猫驿站 · 任务已完成（{}）", ev.source_app)
+            };
+            send_windows_toast_async(toast_title, ev.title.clone());
+        }
+    }
+
+    if !ev.failed && action == CompletionAction::Webhook && !webhook_url.trim().is_empty() {
         fire_webhook_async(webhook_url, ev.title, ev.source_app);
     }
 }
 
 pub fn start_background_workers(app: AppHandle, state: Arc<AppState>) {
-    start_system_and_adapters_worker(app.clone(), state.clone());
+    start_system_and_ide_worker(app.clone(), state.clone());
     start_local_http_server(app, state);
 }
 
 fn emit_snapshot(app: &AppHandle, state: &AppState) {
     let snap = state.snapshot();
+    // Dynamic tray tooltip showing active count & today completed
+    let running = snap
+        .tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::Running)
+        .count();
+    let tip = if running > 0 {
+        format!("码猫驿站 · {} 项进行中 · 今日完成 {} 项", running, snap.completed_today)
+    } else {
+        format!("码猫驿站 · 待命中 · 今日完成 {} 项", snap.completed_today)
+    };
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let _ = tray.set_tooltip(Some(&tip));
+    }
     let _ = app.emit("state-updated", snap);
 }
 
-/// Lightweight 2-second loop for CPU/RAM + Steam ACF + Whitelisted Win32 windows
-fn start_system_and_adapters_worker(app: AppHandle, state: Arc<AppState>) {
+/// Zero-config 2-second loop: CPU/RAM + VS Code / IntelliJ IDEA presence & build/test subprocess detector + TTL maintenance
+fn start_system_and_ide_worker(app: AppHandle, state: Arc<AppState>) {
     thread::spawn(move || {
         let mut sys = System::new();
+        let mut first_seen: HashMap<u32, i64> = HashMap::new();
+        let proc_refresh = ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet);
+
         loop {
             sys.refresh_cpu_usage();
             sys.refresh_memory();
+            sys.refresh_processes_specifics(ProcessesToUpdate::All, true, proc_refresh);
 
             let cpu = sys.global_cpu_usage().round().clamp(0.0, 100.0) as u32;
             let total_mem = sys.total_memory().max(1);
@@ -86,25 +195,317 @@ fn start_system_and_adapters_worker(app: AppHandle, state: Arc<AppState>) {
                 .clamp(0.0, 100.0) as u32;
             state.update_stats(cpu, mem);
 
-            // 1. Steam download adapter
-            let steam_tasks = scan_steam_downloads();
-            for ev in state.sync_adapter_tasks("steam:", steam_tasks) {
+            // Detect VS Code & IntelliJ IDEA online status + active build/test/deps subprocesses
+            let detected = scan_ide_processes(&sys, &state, &mut first_seen);
+            for ev in state.sync_proc_tasks(detected) {
                 handle_completion_event(&app, &state, ev);
             }
 
-            // 2. Whitelisted Windows window adapter (7-Zip / WinRAR / Explorer Copy / MSI)
-            let win_tasks = scan_whitelisted_windows();
-            for ev in state.sync_adapter_tasks("win:", win_tasks) {
-                handle_completion_event(&app, &state, ev);
-            }
-
+            state.maintenance_tick();
             emit_snapshot(&app, &state);
             thread::sleep(Duration::from_secs(2));
         }
     });
 }
 
-/// Local HTTP server on 127.0.0.1:47821 for IDE plugins (VS Code / IDEA) and CLI scripts
+fn identify_ide_exe(exe_lower: &str) -> Option<&'static str> {
+    match exe_lower {
+        "code.exe" | "code - insiders.exe" => Some("VS Code"),
+        "idea64.exe" | "idea.exe" => Some("IntelliJ IDEA"),
+        _ => None,
+    }
+}
+
+fn classify_ide_subprocess(
+    exe_lower: &str,
+    cmd_joined: &str,
+) -> Option<(TaskCategory, String, String)> {
+    // Ignore shell wrappers, IDE helpers, and long-lived dev servers
+    if matches!(
+        exe_lower,
+        "code.exe"
+            | "code - insiders.exe"
+            | "idea64.exe"
+            | "idea.exe"
+            | "conhost.exe"
+            | "cmd.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "bash.exe"
+            | "sh.exe"
+            | "git.exe"
+            | "rg.exe"
+            | "fsnotifier.exe"
+            | "jcef_helper.exe"
+            | "winpty-agent.exe"
+            | "openconsole.exe"
+    ) {
+        return None;
+    }
+
+    let cmd_lower = cmd_joined.to_lowercase();
+    // Skip long-lived dev/watch/language servers
+    if cmd_lower.contains("tsserver")
+        || cmd_lower.contains("eslint_d")
+        || cmd_lower.contains("language-server")
+        || cmd_lower.contains("lsp")
+        || cmd_lower.contains(" --watch")
+        || cmd_lower.contains(" vite dev")
+        || cmd_lower.contains(" run dev")
+        || cmd_lower.contains("tauri dev")
+    {
+        return None;
+    }
+
+    // 1. IDEA built-in JPS compiler / Maven / Gradle / JUnit
+    if exe_lower == "java.exe" || exe_lower == "javaw.exe" {
+        if cmd_lower.contains("jps.cmdline.buildmain") || cmd_lower.contains("jps-launcher") {
+            return Some((
+                TaskCategory::Build,
+                "IDEA 编译项目".to_string(),
+                "JPS Compiler".to_string(),
+            ));
+        }
+        if cmd_lower.contains("org.codehaus.plexus.classworlds.launcher")
+            || cmd_lower.contains("maven")
+        {
+            let cat = if cmd_lower.contains(" test") {
+                TaskCategory::Test
+            } else if cmd_lower.contains("dependency") || cmd_lower.contains("resolve") {
+                TaskCategory::Deps
+            } else {
+                TaskCategory::Build
+            };
+            let title = match cat {
+                TaskCategory::Test => "Maven 单元测试",
+                TaskCategory::Deps => "Maven 依赖同步",
+                _ => "Maven 打包构建",
+            };
+            return Some((cat, title.to_string(), "Maven".to_string()));
+        }
+        if cmd_lower.contains("gradle") {
+            if cmd_lower.contains("gradledaemon") {
+                return None; // Idle Gradle daemon stays alive in background
+            }
+            let cat = if cmd_lower.contains("test") {
+                TaskCategory::Test
+            } else {
+                TaskCategory::Build
+            };
+            let title = if cat == TaskCategory::Test {
+                "Gradle 运行测试"
+            } else {
+                "Gradle 构建"
+            };
+            return Some((cat, title.to_string(), "Gradle".to_string()));
+        }
+        if cmd_lower.contains("junit") || cmd_lower.contains("testng") {
+            return Some((
+                TaskCategory::Test,
+                "运行单元测试".to_string(),
+                "JUnit / TestNG".to_string(),
+            ));
+        }
+        return None;
+    }
+
+    if exe_lower == "javac.exe" {
+        return Some((
+            TaskCategory::Build,
+            "编译 Java 代码".to_string(),
+            "javac".to_string(),
+        ));
+    }
+
+    // 2. Rust / Cargo
+    if exe_lower == "cargo.exe" {
+        if cmd_lower.contains(" test") {
+            return Some((
+                TaskCategory::Test,
+                "Cargo 运行测试".to_string(),
+                "cargo test".to_string(),
+            ));
+        }
+        if cmd_lower.contains(" build") || cmd_lower.contains(" check") || cmd_lower.contains(" clippy") {
+            return Some((
+                TaskCategory::Build,
+                "Cargo 编译构建".to_string(),
+                "cargo build".to_string(),
+            ));
+        }
+        if cmd_lower.contains(" fetch") || cmd_lower.contains(" update") {
+            return Some((
+                TaskCategory::Deps,
+                "Cargo 依赖同步".to_string(),
+                "cargo fetch".to_string(),
+            ));
+        }
+        return None;
+    }
+
+    // 3. Node / pnpm / npm / tsc / vite / vitest / jest
+    if matches!(exe_lower, "node.exe" | "pnpm.exe" | "npm.exe" | "yarn.exe") {
+        if cmd_lower.contains("vitest")
+            || cmd_lower.contains("jest")
+            || cmd_lower.contains("playwright")
+            || cmd_lower.contains(" test")
+        {
+            return Some((
+                TaskCategory::Test,
+                "前端测试运行".to_string(),
+                exe_lower.trim_end_matches(".exe").to_string(),
+            ));
+        }
+        if cmd_lower.contains(" install") || cmd_lower.contains(" add ") {
+            return Some((
+                TaskCategory::Deps,
+                "安装项目依赖".to_string(),
+                exe_lower.trim_end_matches(".exe").to_string(),
+            ));
+        }
+        if cmd_lower.contains("vite build")
+            || cmd_lower.contains("webpack")
+            || cmd_lower.contains("rollup")
+            || cmd_lower.contains("tsc")
+            || cmd_lower.contains(" build")
+        {
+            return Some((
+                TaskCategory::Build,
+                "前端编译打包".to_string(),
+                exe_lower.trim_end_matches(".exe").to_string(),
+            ));
+        }
+        return None;
+    }
+
+    // 4. Python / Go / .NET / CMake
+    if exe_lower == "pytest.exe" || (exe_lower == "python.exe" && cmd_lower.contains("pytest")) {
+        return Some((
+            TaskCategory::Test,
+            "Pytest 单元测试".to_string(),
+            "pytest".to_string(),
+        ));
+    }
+    if exe_lower == "pip.exe" || (exe_lower == "python.exe" && cmd_lower.contains("pip install")) {
+        return Some((
+            TaskCategory::Deps,
+            "安装 Python 依赖".to_string(),
+            "pip".to_string(),
+        ));
+    }
+    if exe_lower == "go.exe" && (cmd_lower.contains(" build") || cmd_lower.contains(" test")) {
+        let is_test = cmd_lower.contains(" test");
+        return Some((
+            if is_test {
+                TaskCategory::Test
+            } else {
+                TaskCategory::Build
+            },
+            if is_test {
+                "Go 运行测试".to_string()
+            } else {
+                "Go 编译构建".to_string()
+            },
+            "go".to_string(),
+        ));
+    }
+    if matches!(exe_lower, "cmake.exe" | "msbuild.exe" | "dotnet.exe") {
+        return Some((
+            TaskCategory::Build,
+            format!("{} 编译构建", exe_lower.trim_end_matches(".exe")),
+            exe_lower.to_string(),
+        ));
+    }
+
+    None
+}
+
+fn scan_ide_processes(
+    sys: &System,
+    state: &AppState,
+    first_seen: &mut HashMap<u32, i64>,
+) -> Vec<TaskInput> {
+    let now = Local::now().timestamp();
+    let mut ide_pids: HashMap<Pid, &'static str> = HashMap::new();
+    let mut detected_ides: HashSet<&'static str> = HashSet::new();
+
+    for (pid, proc_) in sys.processes() {
+        let exe_lower = proc_.name().to_string_lossy().to_lowercase();
+        if let Some(ide_name) = identify_ide_exe(&exe_lower) {
+            ide_pids.insert(*pid, ide_name);
+            detected_ides.insert(ide_name);
+        }
+    }
+
+    // Automatically mark running IDEs as online (zero-config!)
+    for ide in &detected_ides {
+        state.record_heartbeat(HeartbeatInput {
+            source_app: (*ide).to_string(),
+            project: None,
+        });
+    }
+
+    if ide_pids.is_empty() {
+        first_seen.clear();
+        return Vec::new();
+    }
+
+    let mut active_pids_now: HashSet<u32> = HashSet::new();
+    let mut tasks = Vec::new();
+
+    for (pid, proc_) in sys.processes() {
+        // Walk up to 6 parent hops to check if this process belongs to VS Code or IntelliJ IDEA
+        let mut owner_ide: Option<&'static str> = None;
+        let mut cur_parent = proc_.parent();
+        for _ in 0..6 {
+            let Some(p) = cur_parent else { break };
+            if let Some(&ide) = ide_pids.get(&p) {
+                owner_ide = Some(ide);
+                break;
+            }
+            cur_parent = sys.process(p).and_then(|parent_proc| parent_proc.parent());
+        }
+
+        let Some(ide_name) = owner_ide else {
+            continue;
+        };
+
+        let exe_lower = proc_.name().to_string_lossy().to_lowercase();
+        let cmd_joined = proc_
+            .cmd()
+            .iter()
+            .map(|s| s.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        let Some((category, title, detail)) = classify_ide_subprocess(&exe_lower, &cmd_joined) else {
+            continue;
+        };
+
+        let pid_u32 = pid.as_u32();
+        active_pids_now.insert(pid_u32);
+        let seen_at = *first_seen.entry(pid_u32).or_insert(now);
+
+        if now - seen_at >= SUBPROCESS_DEBOUNCE_SECS {
+            tasks.push(TaskInput {
+                id: format!("proc:{}:{}", ide_name, pid_u32),
+                category,
+                source_app: ide_name.to_string(),
+                project: None,
+                title,
+                detail: Some(detail),
+                status: TaskStatus::Running,
+                progress: None,
+                started_at: Some(seen_at),
+            });
+        }
+    }
+
+    first_seen.retain(|pid, _| active_pids_now.contains(pid));
+    tasks
+}
+
+/// Local HTTP server on 127.0.0.1:47821 for VS Code & IntelliJ IDEA companion plugins
 fn start_local_http_server(app: AppHandle, state: Arc<AppState>) {
     thread::spawn(move || {
         let addr = format!("127.0.0.1:{}", API_PORT);
@@ -117,7 +518,10 @@ fn start_local_http_server(app: AppHandle, state: Arc<AppState>) {
             let url = req.url().to_string();
 
             let (status, body) = match (method.as_str(), url.as_str()) {
-                ("GET", "/health") => (200, r#"{"ok":true,"app":"progress-town"}"#.to_string()),
+                ("GET", "/health") => (
+                    200,
+                    r#"{"ok":true,"app":"progress-town","mode":"ide"}"#.to_string(),
+                ),
                 ("GET", "/api/snapshot") => {
                     let snap = state.snapshot();
                     (
@@ -139,9 +543,26 @@ fn start_local_http_server(app: AppHandle, state: Arc<AppState>) {
                         Err(e) => (400, format!(r#"{{"ok":false,"error":"{}"}}"#, e)),
                     }
                 }
+                ("POST", "/api/heartbeat") => {
+                    let mut raw = String::new();
+                    let _ = req.as_reader().read_to_string(&mut raw);
+                    match serde_json::from_str::<HeartbeatInput>(&raw) {
+                        Ok(input) => {
+                            state.record_heartbeat(input);
+                            emit_snapshot(&app, &state);
+                            (200, r#"{"ok":true}"#.to_string())
+                        }
+                        Err(e) => (400, format!(r#"{{"ok":false,"error":"{}"}}"#, e)),
+                    }
+                }
                 ("DELETE", path) if path.starts_with("/api/task/") => {
-                    let id = path.trim_start_matches("/api/task/");
-                    state.remove_real_task(id);
+                    let raw_id = path
+                        .trim_start_matches("/api/task/")
+                        .split('?')
+                        .next()
+                        .unwrap_or("");
+                    let id = percent_decode(raw_id);
+                    state.remove_real_task(&id);
                     emit_snapshot(&app, &state);
                     (200, r#"{"ok":true}"#.to_string())
                 }
@@ -175,237 +596,26 @@ fn start_local_http_server(app: AppHandle, state: Arc<AppState>) {
     });
 }
 
-// ============================================================================
-// Adapter 1: Steam Download Progress (reads steamapps/appmanifest_*.acf)
-// ============================================================================
-
-fn collect_steam_library_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    let candidates = [
-        PathBuf::from(r"C:\Program Files (x86)\Steam"),
-        PathBuf::from(r"C:\Program Files\Steam"),
-        PathBuf::from(r"D:\Steam"),
-        PathBuf::from(r"D:\SteamLibrary"),
-        PathBuf::from(r"E:\SteamLibrary"),
-    ];
-
-    for base in &candidates {
-        let steamapps = base.join("steamapps");
-        if steamapps.is_dir() {
-            if !dirs.contains(&steamapps) {
-                dirs.push(steamapps.clone());
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h1 = (bytes[i + 1] as char).to_digit(16);
+            let h2 = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(a), Some(b)) = (h1, h2) {
+                out.push((a * 16 + b) as u8);
+                i += 3;
+                continue;
             }
-            let vdf = steamapps.join("libraryfolders.vdf");
-            if let Ok(content) = fs::read_to_string(&vdf) {
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.starts_with("\"path\"") {
-                        let parts: Vec<&str> = trimmed.split('"').collect();
-                        if parts.len() >= 4 {
-                            let lib_path = parts[3].replace("\\\\", "\\");
-                            let lib_steamapps = PathBuf::from(lib_path).join("steamapps");
-                            if lib_steamapps.is_dir() && !dirs.contains(&lib_steamapps) {
-                                dirs.push(lib_steamapps);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    dirs
-}
-
-fn parse_acf_value(content: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{}\"", key);
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with(&needle) {
-            let parts: Vec<&str> = trimmed.split('"').collect();
-            if parts.len() >= 4 {
-                return Some(parts[3].to_string());
-            }
-        }
-    }
-    None
-}
-
-fn scan_steam_downloads() -> Vec<TaskInput> {
-    let mut out = Vec::new();
-    for dir in collect_steam_library_dirs() {
-        let Ok(entries) = fs::read_dir(&dir) else {
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
             continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if !fname.starts_with("appmanifest_") || !fname.ends_with(".acf") {
-                continue;
-            }
-            let Ok(content) = fs::read_to_string(&path) else {
-                continue;
-            };
-
-            let state_flags: u32 = parse_acf_value(&content, "StateFlags")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0);
-            let bytes_total: u64 = parse_acf_value(&content, "BytesToDownload")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0);
-            let bytes_done: u64 = parse_acf_value(&content, "BytesDownloaded")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0);
-
-            // StateFlags bit 1024 = UpdateRunning, 2 = UpdateRequired, 16 = UpdatePaused
-            let is_downloading = (state_flags & 1024) != 0 && bytes_total > 0 && bytes_done < bytes_total;
-            if is_downloading {
-                let appid = parse_acf_value(&content, "appid").unwrap_or_else(|| fname.to_string());
-                let name = parse_acf_value(&content, "name").unwrap_or_else(|| "下载游戏".to_string());
-                let pct = ((bytes_done as f64 / bytes_total as f64) * 100.0).clamp(0.0, 99.9) as f32;
-                out.push(TaskInput {
-                    id: format!("steam:{}", appid),
-                    category: TaskCategory::DownloadGame,
-                    source_app: "Steam".to_string(),
-                    title: format!("下载 {}", name),
-                    status: TaskStatus::Running,
-                    progress: Some(pct),
-                });
-            }
         }
+        out.push(bytes[i]);
+        i += 1;
     }
-    out
-}
-
-// ============================================================================
-// Adapter 2: Whitelisted Win32 Window Scanner (Zero Deep UIA Traversal)
-// ============================================================================
-
-fn extract_percent(title: &str) -> Option<f32> {
-    let bytes = title.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b'%' && i > 0 {
-            let mut start = i;
-            while start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.') {
-                start -= 1;
-            }
-            if start < i {
-                if let Ok(val) = title[start..i].parse::<f32>() {
-                    if (0.0..=100.0).contains(&val) {
-                        return Some(val);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-#[cfg(windows)]
-fn scan_whitelisted_windows() -> Vec<TaskInput> {
-    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-        IsWindowVisible,
-    };
-
-    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        if IsWindowVisible(hwnd) == 0 {
-            return 1;
-        }
-        let len = GetWindowTextLengthW(hwnd);
-        if len <= 0 || len > 512 {
-            return 1;
-        }
-        let mut buf = vec![0u16; (len + 1) as usize];
-        let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-        if copied <= 0 {
-            return 1;
-        }
-        let title = String::from_utf16_lossy(&buf[..copied as usize]);
-
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == 0 {
-            return 1;
-        }
-
-        let proc_handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if proc_handle.is_null() {
-            return 1;
-        }
-        let mut path_buf = vec![0u16; 512];
-        let mut path_len = path_buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(proc_handle, 0, path_buf.as_mut_ptr(), &mut path_len);
-        windows_sys::Win32::Foundation::CloseHandle(proc_handle);
-        if ok == 0 {
-            return 1;
-        }
-
-        let exe_path = String::from_utf16_lossy(&path_buf[..path_len as usize]);
-        let exe_name = Path::new(&exe_path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-
-        let results = &mut *(lparam as *mut Vec<TaskInput>);
-
-        match exe_name.as_str() {
-            "7zg.exe" | "winrar.exe" | "bandizip.exe" => {
-                if let Some(pct) = extract_percent(&title) {
-                    results.push(TaskInput {
-                        id: format!("win:extract:{}", pid),
-                        category: TaskCategory::ExtractFile,
-                        source_app: exe_name.trim_end_matches(".exe").to_string(),
-                        title: "解压文件".to_string(),
-                        status: TaskStatus::Running,
-                        progress: Some(pct),
-                    });
-                }
-            }
-            "explorer.exe" => {
-                if (title.contains("已完成") || title.contains("complete"))
-                    && extract_percent(&title).is_some()
-                {
-                    results.push(TaskInput {
-                        id: format!("win:copy:{}", hwnd as usize),
-                        category: TaskCategory::BackupPhoto,
-                        source_app: "资源管理器".to_string(),
-                        title: "文件传输".to_string(),
-                        status: TaskStatus::Running,
-                        progress: extract_percent(&title),
-                    });
-                }
-            }
-            "msiexec.exe" => {
-                results.push(TaskInput {
-                    id: format!("win:install:{}", pid),
-                    category: TaskCategory::InstallApp,
-                    source_app: "Windows Installer".to_string(),
-                    title: "安装软件".to_string(),
-                    status: TaskStatus::Running,
-                    progress: None,
-                });
-            }
-            _ => {}
-        }
-
-        1
-    }
-
-    let mut results: Vec<TaskInput> = Vec::new();
-    unsafe {
-        EnumWindows(Some(enum_cb), (&mut results as *mut Vec<TaskInput>) as LPARAM);
-    }
-    results
-}
-
-#[cfg(not(windows))]
-fn scan_whitelisted_windows() -> Vec<TaskInput> {
-    Vec::new()
+    String::from_utf8_lossy(&out).into_owned()
 }

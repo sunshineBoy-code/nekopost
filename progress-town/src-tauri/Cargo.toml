@@ -1,7 +1,7 @@
 [package]
 name = "progress-town"
-version = "0.2.0"
-description = "进度小镇 - Windows 像素风跨软件任务进度伴侣"
+version = "0.0.1"
+description = "码猫驿站 - VS Code & IntelliJ IDEA 像素风任务进度伴侣"
 authors = ["Progress Town"]
 edition = "2021"
 
@@ -23,7 +23,6 @@ chrono = "0.4"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_System_Power",
   "Win32_UI_WindowsAndMessaging",
-  "Win32_System_Threading",
-  "Win32_System_ProcessStatus",
 ] }

@@ -1,10 +1,4 @@
-export type TaskCategory =
-  | "download_game"
-  | "export_video"
-  | "backup_photo"
-  | "extract_file"
-  | "install_app"
-  | "compile_code";
+export type TaskCategory = "build" | "test" | "deps" | "index" | "run";
 
 export type TaskStatus = "running" | "done" | "failed";
 
@@ -12,11 +6,20 @@ export interface TaskItem {
   id: string;
   category: TaskCategory;
   sourceApp: string;
+  project?: string | null;
   title: string;
+  detail?: string | null;
   status: TaskStatus;
   progress: number | null;
+  startedAt: number;
   updatedAt: number;
   isDemo?: boolean;
+}
+
+export interface ConnectedIde {
+  name: string;
+  projects: string[];
+  lastSeen: number;
 }
 
 export type CompletionAction =
@@ -34,6 +37,20 @@ export interface AppSettings {
   autoStart: boolean;
   completionAction: CompletionAction;
   webhookUrl: string;
+  autoDismissSecs: number;
+  minDurationSecs: number;
+  autoCheckUpdate: boolean;
+  updateUrl: string;
+}
+
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseName: string;
+  changelog: string;
+  downloadUrl?: string | null;
+  publishedAt?: string | null;
 }
 
 export interface SystemStats {
@@ -41,11 +58,30 @@ export interface SystemStats {
   memPercent: number;
 }
 
+export interface TaskHistoryEntry {
+  title: string;
+  sourceApp: string;
+  project?: string | null;
+  category: TaskCategory;
+  status: TaskStatus;
+  durationSecs: number;
+  finishedAt: string;
+}
+
+export interface TodayReport {
+  completed: number;
+  failed: number;
+  totalDurationSecs: number;
+  history: TaskHistoryEntry[];
+}
+
 export interface AppSnapshot {
   tasks: TaskItem[];
   settings: AppSettings;
   stats: SystemStats;
   completedToday: number;
+  todayReport: TodayReport;
+  connectedIdes: ConnectedIde[];
   apiPort: number;
   version: string;
 }
@@ -55,6 +91,7 @@ export interface TaskCompletedEvent {
   title: string;
   sourceApp: string;
   allDone: boolean;
+  failed: boolean;
   action: CompletionAction;
 }
 
@@ -71,58 +108,8 @@ export interface CategoryMeta {
 
 export const CATEGORIES: CategoryMeta[] = [
   {
-    key: "download_game",
-    label: "下载游戏",
-    runnerName: "小狐狸",
-    destinationName: "街机厅",
-    color: "#e87e24",
-    colorLight: "#f6a64c",
-    softBg: "#fff1de",
-    indeterminateText: "下载中",
-  },
-  {
-    key: "export_video",
-    label: "导出视频",
-    runnerName: "小白兔",
-    destinationName: "电影院",
-    color: "#8e62c4",
-    colorLight: "#b48ee0",
-    softBg: "#f4ecfe",
-    indeterminateText: "导出中",
-  },
-  {
-    key: "backup_photo",
-    label: "备份照片",
-    runnerName: "小黄鸭",
-    destinationName: "照片花园",
-    color: "#1b8e85",
-    colorLight: "#44b3a9",
-    softBg: "#e4f6f3",
-    indeterminateText: "传输中",
-  },
-  {
-    key: "extract_file",
-    label: "解压文件",
-    runnerName: "小熊",
-    destinationName: "仓库",
-    color: "#a86b3e",
-    colorLight: "#cc9162",
-    softBg: "#f9efe4",
-    indeterminateText: "解压中",
-  },
-  {
-    key: "install_app",
-    label: "安装软件",
-    runnerName: "熊猫",
-    destinationName: "建筑工地",
-    color: "#c59310",
-    colorLight: "#e5ba45",
-    softBg: "#fdf6dc",
-    indeterminateText: "安装中",
-  },
-  {
-    key: "compile_code",
-    label: "编译代码",
+    key: "build",
+    label: "编译构建",
     runnerName: "小猫",
     destinationName: "科技实验室",
     color: "#3878c4",
@@ -130,8 +117,94 @@ export const CATEGORIES: CategoryMeta[] = [
     softBg: "#e8f2fd",
     indeterminateText: "构建中",
   },
+  {
+    key: "test",
+    label: "运行测试",
+    runnerName: "小白兔",
+    destinationName: "测试影院",
+    color: "#8e62c4",
+    colorLight: "#b48ee0",
+    softBg: "#f4ecfe",
+    indeterminateText: "测试中",
+  },
+  {
+    key: "deps",
+    label: "依赖同步",
+    runnerName: "小熊",
+    destinationName: "依赖仓库",
+    color: "#a86b3e",
+    colorLight: "#cc9162",
+    softBg: "#f9efe4",
+    indeterminateText: "同步中",
+  },
+  {
+    key: "index",
+    label: "索引检查",
+    runnerName: "熊猫",
+    destinationName: "索引工地",
+    color: "#c59310",
+    colorLight: "#e5ba45",
+    softBg: "#fdf6dc",
+    indeterminateText: "索引中",
+  },
+  {
+    key: "run",
+    label: "终端长任务",
+    runnerName: "小狐狸",
+    destinationName: "街机厅",
+    color: "#e87e24",
+    colorLight: "#f6a64c",
+    softBg: "#fff1de",
+    indeterminateText: "运行中",
+  },
 ];
 
 export const CATEGORY_MAP: Record<TaskCategory, CategoryMeta> = Object.fromEntries(
   CATEGORIES.map((c) => [c.key, c])
 ) as Record<TaskCategory, CategoryMeta>;
+
+export function getTaskAccent(
+  category: TaskCategory,
+  sourceApp?: string
+): { color: string; colorLight: string; softBg: string } {
+  if (category === "build" && sourceApp === "IntelliJ IDEA") {
+    return {
+      color: "#d63f6e",
+      colorLight: "#ef739a",
+      softBg: "#fdebf1",
+    };
+  }
+  const meta = CATEGORY_MAP[category] ?? CATEGORY_MAP.build;
+  return {
+    color: meta.color,
+    colorLight: meta.colorLight,
+    softBg: meta.softBg,
+  };
+}
+
+export function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function formatElapsed(startedAtSec: number, nowSec = Math.floor(Date.now() / 1000)): string {
+  const diff = Math.max(0, nowSec - startedAtSec);
+  const h = Math.floor(diff / 3600);
+  const m = Math.floor((diff % 3600) / 60);
+  const s = diff % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+/** Smooth asymptotic progress (12% -> 86%) for indeterminate running tasks so the runner visibly advances */
+export function calcIndeterminatePct(
+  startedAtSec: number,
+  nowSec = Math.floor(Date.now() / 1000)
+): number {
+  const elapsed = Math.max(0, nowSec - startedAtSec);
+  return Math.min(86, Math.round(12 + 74 * (1 - Math.exp(-elapsed / 28))));
+}

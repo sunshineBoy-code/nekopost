@@ -4,6 +4,9 @@ dist/
 progress-town/node_modules/
 progress-town/dist/
 progress-town/src-tauri/target/
+progress-town/idea-plugin/build/
+progress-town/idea-plugin/.gradle/
+release/
 
 # OS & Editor files
 .DS_Store

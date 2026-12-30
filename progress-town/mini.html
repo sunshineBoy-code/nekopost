@@ -3,20 +3,27 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>进度小镇 · 迷你模式</title>
+    <title>码猫驿站 · 迷你模式</title>
     <link rel="stylesheet" href="/src/styles/mini.css" />
   </head>
   <body>
     <div class="mini-wrap">
       <!-- Sprouting miniature pixel rooftop garden -->
       <div class="rooftop" data-tauri-drag-region>
-        <div id="roof-buildings" class="roof-buildings"></div>
-        <div class="roof-grass"></div>
+        <div id="roof-buildings" class="roof-buildings" data-tauri-drag-region></div>
+        <div class="roof-grass" data-tauri-drag-region></div>
       </div>
 
       <!-- Compact cream rounded widget card -->
-      <div class="mini-card">
-        <button id="btn-expand" class="expand-btn" title="展开主窗口">↗ 展开</button>
+      <div id="mini-card" class="mini-card">
+        <div class="mini-head" data-tauri-drag-region>
+          <div class="mini-brand" data-tauri-drag-region>
+            <img src="/assets/logo.png" alt="码猫驿站" class="mini-logo" />
+            <span class="mini-title">码猫驿站</span>
+            <span id="mini-ide-status" class="mini-ide-pill">待命</span>
+          </div>
+          <button id="btn-expand" class="expand-btn" title="展开主窗口">↗ 展开</button>
+        </div>
         <div id="mini-rows" class="mini-rows"></div>
       </div>
     </div>

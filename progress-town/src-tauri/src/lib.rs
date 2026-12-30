@@ -1,8 +1,9 @@
 mod adapters;
 mod models;
 mod state;
+mod updater;
 
-use models::{AppSettings, AppSnapshot, TaskInput};
+use models::{AppSettings, AppSnapshot, TaskInput, UpdateInfo};
 use state::AppState;
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
@@ -42,28 +43,68 @@ fn upsert_task(
 }
 
 #[tauri::command]
-fn test_webhook(url: String) -> Result<String, String> {
-    let trimmed = url.trim();
-    if trimmed.is_empty() || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://")) {
-        return Err("请输入以 http:// 或 https:// 开头的有效 Webhook 地址".to_string());
-    }
-    adapters::fire_webhook_async(
-        trimmed.to_string(),
-        "测试推送通知".to_string(),
-        "进度小镇".to_string(),
-    );
-    Ok("已发送测试通知".to_string())
+async fn test_webhook(url: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        adapters::send_webhook_sync(&url, "测试推送通知", "码猫驿站")
+    })
+    .await
+    .map_err(|e| format!("发送失败：{}", e))?
+}
+
+#[tauri::command]
+async fn check_update(state: State<'_, Arc<AppState>>, custom_url: Option<String>) -> Result<UpdateInfo, String> {
+    let url = custom_url
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| state.snapshot().settings.update_url);
+    tauri::async_runtime::spawn_blocking(move || updater::check_for_updates(&url))
+        .await
+        .map_err(|e| format!("检查更新失败：{}", e))?
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle, download_url: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        updater::download_and_install_update(app, &download_url)
+    })
+    .await
+    .map_err(|e| format!("安装更新失败：{}", e))?
+}
+
+const VSCODE_EXT_PKG: &str = include_str!("../../vscode-extension/package.json");
+const VSCODE_EXT_JS: &str = include_str!("../../vscode-extension/extension.js");
+const VSCODE_EXT_README: &str = include_str!("../../vscode-extension/README.md");
+
+#[tauri::command]
+fn get_changelog() -> String {
+    updater::EMBEDDED_CHANGELOG.to_string()
+}
+
+#[tauri::command]
+fn install_vscode_extension() -> Result<String, String> {
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map_err(|_| "无法定位用户主目录".to_string())?;
+    let ext_dir = std::path::PathBuf::from(home)
+        .join(".vscode")
+        .join("extensions")
+        .join(format!("progress-town-vscode-{}", state::APP_VERSION));
+    std::fs::create_dir_all(&ext_dir).map_err(|e| format!("创建扩展目录失败：{}", e))?;
+    std::fs::write(ext_dir.join("package.json"), VSCODE_EXT_PKG)
+        .map_err(|e| format!("写入 package.json 失败：{}", e))?;
+    std::fs::write(ext_dir.join("extension.js"), VSCODE_EXT_JS)
+        .map_err(|e| format!("写入 extension.js 失败：{}", e))?;
+    std::fs::write(ext_dir.join("README.md"), VSCODE_EXT_README)
+        .map_err(|e| format!("写入 README.md 失败：{}", e))?;
+    Ok("VS Code 增强扩展已安装，重启 VS Code 后即可享受精确百分比与终端捕获！".to_string())
 }
 
 #[tauri::command]
 fn trigger_system_sleep() {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("rundll32.exe")
-            .args(["powrprof.dll,SetSuspendState", "0,1,0"])
-            .creation_flags(0x08000000)
-            .spawn();
+        unsafe {
+            windows_sys::Win32::System::Power::SetSuspendState(0, 0, 0);
+        }
     }
 }
 
@@ -113,50 +154,73 @@ fn clear_completed_tasks(
     snap
 }
 
-#[tauri::command]
-fn set_demo_mode(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    enabled: bool,
-) -> AppSnapshot {
-    state.set_demo_mode(enabled);
-    let snap = state.snapshot();
-    let _ = app.emit("state-updated", snap.clone());
-    snap
-}
+fn anchor_mini_position(app: &AppHandle, state: &AppState) {
+    let Some(mini) = app.get_webview_window("mini") else {
+        return;
+    };
 
-#[tauri::command]
-fn set_demo_all_done(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    all_done: bool,
-) -> AppSnapshot {
-    state.set_demo_all_done(all_done);
-    let snap = state.snapshot();
-    let _ = app.emit("state-updated", snap.clone());
-    snap
-}
+    // Restore user's previously dragged position if available and reasonable
+    let (saved_x, saved_y) = state.mini_position();
+    if let (Some(x), Some(y)) = (saved_x, saved_y) {
+        if x > -4000 && x < 10000 && y > -2000 && y < 6000 {
+            let _ = mini.set_position(PhysicalPosition::new(x, y));
+            return;
+        }
+    }
 
-fn anchor_mini_bottom_right(app: &AppHandle) {
-    if let Some(mini) = app.get_webview_window("mini") {
-        if let Ok(Some(monitor)) = mini.current_monitor() {
-            let scale = monitor.scale_factor();
-            let mon_pos = monitor.position();
-            let mon_size = monitor.size();
+    // Otherwise align precisely to Windows work area (excluding taskbar) via SPI_GETWORKAREA
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                &mut rect as *mut RECT as *mut _,
+                0,
+            )
+        };
+        if ok != 0 && rect.right > rect.left && rect.bottom > rect.top {
+            let scale = mini
+                .current_monitor()
+                .ok()
+                .flatten()
+                .map(|m| m.scale_factor())
+                .unwrap_or(1.0);
             let win_w = (440.0 * scale) as i32;
             let win_h = (236.0 * scale) as i32;
-            let margin_x = (16.0 * scale) as i32;
-            let taskbar_h = (56.0 * scale) as i32;
-            let x = mon_pos.x + mon_size.width as i32 - win_w - margin_x;
-            let y = mon_pos.y + mon_size.height as i32 - win_h - taskbar_h;
+            let margin = (14.0 * scale) as i32;
+            let x = rect.right - win_w - margin;
+            let y = rect.bottom - win_h - margin;
             let _ = mini.set_position(PhysicalPosition::new(x, y));
+            return;
         }
+    }
+
+    if let Ok(Some(monitor)) = mini.current_monitor() {
+        let scale = monitor.scale_factor();
+        let mon_pos = monitor.position();
+        let mon_size = monitor.size();
+        let win_w = (440.0 * scale) as i32;
+        let win_h = (236.0 * scale) as i32;
+        let margin_x = (16.0 * scale) as i32;
+        let taskbar_h = (56.0 * scale) as i32;
+        let x = mon_pos.x + mon_size.width as i32 - win_w - margin_x;
+        let y = mon_pos.y + mon_size.height as i32 - win_h - taskbar_h;
+        let _ = mini.set_position(PhysicalPosition::new(x, y));
     }
 }
 
 #[tauri::command]
-fn switch_to_mini(app: AppHandle) {
-    anchor_mini_bottom_right(&app);
+fn switch_to_mini(app: AppHandle, state: State<'_, Arc<AppState>>) {
+    anchor_mini_position(&app, &state);
     if let Some(mini) = app.get_webview_window("mini") {
         let _ = mini.show();
         let _ = mini.set_focus();
@@ -230,17 +294,33 @@ pub fn run() {
         .manage(app_state.clone())
         .setup(move |app| {
             // System tray setup
-            let show_i = MenuItem::with_id(app, "show_main", "打开进度小镇", true, None::<&str>)?;
+            let show_i = MenuItem::with_id(app, "show_main", "打开码猫驿站", true, None::<&str>)?;
             let mini_i = MenuItem::with_id(app, "show_mini", "切换迷你模式", true, None::<&str>)?;
+            let mute_i = MenuItem::with_id(app, "toggle_mute", "切换提示音（开/关）", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &mini_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&show_i, &mini_i, &mute_i, &quit_i])?;
 
-            let mut tray_builder = TrayIconBuilder::new()
+            let tray_state = app_state.clone();
+            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                 .menu(&menu)
-                .tooltip("进度小镇")
-                .on_menu_event(|app, event| match event.id.as_ref() {
+                .tooltip("码猫驿站")
+                .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show_main" => switch_to_main(app.clone()),
-                    "show_mini" => switch_to_mini(app.clone()),
+                    "show_mini" => {
+                        anchor_mini_position(app, &tray_state);
+                        if let Some(mini) = app.get_webview_window("mini") {
+                            let _ = mini.show();
+                            let _ = mini.set_focus();
+                        }
+                        if let Some(main) = app.get_webview_window("main") {
+                            let _ = main.hide();
+                        }
+                    }
+                    "toggle_mute" => {
+                        let _ = tray_state.toggle_sound();
+                        let snap = tray_state.snapshot();
+                        let _ = app.emit("state-updated", snap);
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -260,7 +340,20 @@ pub fn run() {
             }
             let _ = tray_builder.build(app)?;
 
-            // Start background workers (CPU/RAM + Steam + Win32 + Local HTTP API)
+            // Remember mini window position when user drags it
+            if let Some(mini_win) = app.get_webview_window("mini") {
+                let pos_state = app_state.clone();
+                let mini_handle = mini_win.clone();
+                mini_win.on_window_event(move |ev| {
+                    if let tauri::WindowEvent::Moved(pos) = ev {
+                        if mini_handle.is_visible().unwrap_or(false) {
+                            pos_state.save_mini_position(pos.x, pos.y);
+                        }
+                    }
+                });
+            }
+
+            // Start background workers (CPU/RAM + IDE process detector + TTL + Local HTTP API)
             adapters::start_background_workers(app.handle().clone(), app_state.clone());
 
             Ok(())
@@ -272,9 +365,11 @@ pub fn run() {
             remove_task,
             clear_completed_tasks,
             test_webhook,
+            check_update,
+            install_update,
+            get_changelog,
+            install_vscode_extension,
             trigger_system_sleep,
-            set_demo_mode,
-            set_demo_all_done,
             switch_to_mini,
             switch_to_main,
             minimize_main,

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>进度小镇</title>
+    <title>码猫驿站</title>
     <link rel="stylesheet" href="/src/styles/main.css" />
   </head>
   <body>
@@ -11,9 +11,8 @@
       <!-- Warm Ivory Windows Title Bar -->
       <header class="titlebar" data-tauri-drag-region>
         <div class="titlebar-left" data-tauri-drag-region>
-          <span class="app-logo" id="app-logo"></span>
-          <span class="app-title">进度小镇</span>
-          <span class="mode-pill" id="demo-badge" hidden>演示中</span>
+          <span class="app-logo" id="app-logo"><img src="/assets/logo.png" alt="码猫驿站" /></span>
+          <span class="app-title">码猫驿站</span>
         </div>
 
         <div class="titlebar-right">
@@ -47,19 +46,9 @@
           <button id="btn-cancel-sleep" class="sleep-cancel-btn">取消休眠</button>
         </div>
 
-        <!-- Sky & distant hills -->
-        <div class="sky-layer">
-          <div class="stars"></div>
-          <div class="crescent-moon"></div>
-          <div class="cloud cloud-1"></div>
-          <div class="cloud cloud-2"></div>
-          <div class="cloud cloud-3"></div>
-          <div class="distant-hills"></div>
-          <div class="windmill" title="进度小镇风车">
-            <div class="windmill-blades"></div>
-            <div class="windmill-tower"></div>
-          </div>
-        </div>
+        <!-- Seamless 16-bit Pixel-Art Village Background Plates (Day & Night) -->
+        <div class="village-bg village-bg-day" aria-hidden="true"></div>
+        <div class="village-bg village-bg-night" aria-hidden="true"></div>
 
         <!-- Night fireflies & Confetti overlay -->
         <div class="fireflies" aria-hidden="true">
@@ -69,9 +58,6 @@
 
         <!-- Race terraces container -->
         <div id="terraces" class="terraces"></div>
-
-        <!-- Shimmering bottom river -->
-        <div class="river-strip"></div>
       </main>
 
       <!-- Clean Ivory Footer Status Bar -->
@@ -93,10 +79,10 @@
             <span id="stat-mem">内存 0%</span>
           </span>
         </div>
-        <div class="status-right">
+        <button id="btn-today-report" class="status-right report-trigger" title="点击查看今日开发战报">
           <span class="trophy-icon">🏆</span>
           <span id="stat-completed">今日完成 0 项</span>
-        </div>
+        </button>
       </footer>
 
       <!-- Slide-over Task Settings Drawer -->
@@ -111,23 +97,15 @@
         </div>
 
         <div class="drawer-body">
-          <div class="section-label">演示与快捷控制</div>
-          <div class="demo-actions">
-            <label class="toggle-row">
-              <span>无真实任务时显示演示赛跑</span>
-              <input type="checkbox" role="switch" id="toggle-demo" />
-            </label>
-            <div class="btn-group">
-              <button id="btn-demo-done" class="soft-btn">模拟全部完成（夜景）</button>
-              <button id="btn-push-test" class="soft-btn">推送一条测试编译</button>
-            </div>
-            <div class="btn-group">
-              <button id="btn-clear-done" class="soft-btn">清除已完成任务</button>
-            </div>
+          <div class="section-label">IDE 接入状态与开关</div>
+          <div id="ide-switches" class="ide-list"></div>
+          <div class="btn-group" style="margin-top:8px">
+            <button id="btn-install-vscode" class="soft-btn">⚡ 一键安装 VS Code 增强扩展</button>
+            <button id="btn-clear-done" class="soft-btn" style="flex:none">清除已完成</button>
           </div>
 
           <div class="section-label">
-            <span>信使开关</span>
+            <span>任务赛道开关</span>
             <span class="quick-links">
               <button id="btn-all-on" class="link-btn">全开</button>
               <button id="btn-all-off" class="link-btn">全关</button>
@@ -135,10 +113,7 @@
           </div>
           <div id="category-switches" class="switch-list"></div>
 
-          <div class="section-label">编译代码 · 开发软件</div>
-          <div id="ide-switches" class="ide-list"></div>
-
-          <div class="section-label">完成提醒与自动联动</div>
+          <div class="section-label">完成提醒与退场策略</div>
           <div class="demo-actions">
             <label class="toggle-row">
               <span>冲线 8-bit 胜利音效</span>
@@ -148,6 +123,15 @@
               <span>随 Windows 开机自启</span>
               <input type="checkbox" role="switch" id="toggle-autostart" />
             </label>
+            <div class="field-row">
+              <label for="select-dismiss">成功任务收起策略（失败任务常驻）</label>
+              <select id="select-dismiss" class="soft-select">
+                <option value="0">不自动收起（新任务开始时切回白天，推荐）</option>
+                <option value="15">15 秒后收起</option>
+                <option value="30">30 秒后收起</option>
+                <option value="60">60 秒后收起</option>
+              </select>
+            </div>
             <div class="field-row">
               <label for="select-action">完成后动作</label>
               <select id="select-action" class="soft-select">
@@ -168,13 +152,41 @@
             </div>
           </div>
 
+          <div class="section-label">软件更新与版本信息</div>
+          <div class="demo-actions">
+            <label class="toggle-row">
+              <span>启动时自动检查更新</span>
+              <input type="checkbox" role="switch" id="toggle-autoupdate" />
+            </label>
+            <div class="btn-group">
+              <button id="btn-check-update" class="soft-btn">检查更新</button>
+              <button id="btn-view-changelog" class="soft-btn">查看更新日志</button>
+            </div>
+          </div>
+
           <div class="api-box">
-            <div class="api-title">本地实时上报接口（插件 / 脚本）· <span id="app-version">v0.2.0</span></div>
-            <code id="api-endpoint">POST http://127.0.0.1:47821/api/task</code>
-            <p>已自动监听：Steam 下载、7-Zip/WinRAR 解压、资源管理器拷贝、MSI 安装器，支持附带的 VS Code 伴侣扩展。</p>
+            <div class="api-title">码猫驿站 · <span id="app-version">v0.0.1</span></div>
+            <p>专为 VS Code 与 IntelliJ IDEA 打造的 16-bit 像素风开发进度伴侣。</p>
           </div>
         </div>
       </aside>
+
+      <!-- Update & Changelog Modal -->
+      <div id="modal-backdrop" class="modal-backdrop" hidden></div>
+      <div id="update-modal" class="update-modal" role="dialog" aria-modal="true" hidden>
+        <div class="modal-head">
+          <div>
+            <h3 id="modal-title">码猫驿站 · 更新日志</h3>
+            <p id="modal-sub" class="modal-sub"></p>
+          </div>
+          <button id="btn-close-modal" class="tb-icon-btn" title="关闭">✕</button>
+        </div>
+        <div id="modal-body" class="modal-body changelog-view"></div>
+        <div class="modal-foot">
+          <button id="btn-modal-secondary" class="soft-btn" style="flex:none;padding:7px 14px">关闭</button>
+          <button id="btn-modal-primary" class="primary-btn" hidden>立即下载并更新</button>
+        </div>
+      </div>
     </div>
 
     <script type="module" src="/src/main.ts"></script>
