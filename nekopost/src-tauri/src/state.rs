@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub const API_PORT: u16 = 47821;
-pub const APP_VERSION: &str = "0.0.2";
+pub const APP_VERSION: &str = "0.0.3";
 const TASK_TTL_SECS: i64 = 30 * 60;
 const IDE_HEARTBEAT_TTL_SECS: i64 = 90;
 const MAX_HISTORY_ENTRIES: usize = 20;

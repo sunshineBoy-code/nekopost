@@ -5,12 +5,16 @@ import {
   CATEGORIES,
   CATEGORY_MAP,
   CompletionAction,
+  DEFAULT_CATEGORY_RUNNER,
+  RUNNER_OPTIONS,
   TaskCompletedEvent,
   TaskItem,
   UpdateInfo,
+  UpdateProgressEvent,
   calcIndeterminatePct,
   escapeHtml,
   formatElapsed,
+  getMilestoneBadge,
   getTaskAccent,
 } from "./types";
 import {
@@ -174,7 +178,10 @@ function render(snap: AppSnapshot) {
 
   $("#stat-cpu").textContent = `CPU ${snap.stats.cpuPercent}%`;
   $("#stat-mem").textContent = `内存 ${snap.stats.memPercent}%`;
-  $("#stat-completed").textContent = `今日完成 ${snap.completedToday} 项`;
+  const milestone = getMilestoneBadge(snap.completedToday);
+  $("#stat-completed").textContent = milestone
+    ? `今日完成 ${snap.completedToday} 项 · ${milestone}`
+    : `今日完成 ${snap.completedToday} 项`;
   $("#app-version").textContent = `v${snap.version}`;
 
   syncSettingsDrawer(snap);
@@ -219,9 +226,33 @@ function createTerraceElement(task: TaskItem): HTMLElement {
   `;
 
   const removeBtn = el.querySelector<HTMLButtonElement>(".plaque-remove")!;
-  removeBtn.onclick = () => {
+  removeBtn.onclick = (e) => {
+    e.stopPropagation();
     const id = el.dataset.taskId;
     if (id) invoke("remove_task", { id });
+  };
+
+  // Click icon or title to jump back to VS Code window
+  const focusTrigger = () => {
+    invoke<boolean>("focus_vscode_window").then((ok) => {
+      if (!ok) showToast("未找到打开的 VS Code 窗口");
+    });
+  };
+  el.querySelector<HTMLElement>(".plaque-icon")!.onclick = focusTrigger;
+  el.querySelector<HTMLElement>(".plaque-title")!.onclick = focusTrigger;
+
+  // Click detail/error summary to copy to clipboard
+  const detailEl = el.querySelector<HTMLElement>(".plaque-detail")!;
+  detailEl.onclick = async (e) => {
+    e.stopPropagation();
+    const txt = detailEl.textContent?.trim();
+    if (!txt) return;
+    try {
+      await navigator.clipboard.writeText(txt);
+      showToast(`已复制：${txt.slice(0, 42)}`);
+    } catch {
+      showToast(txt);
+    }
   };
   return el;
 }
@@ -315,7 +346,10 @@ function updateTerraceElement(el: HTMLElement, task: TaskItem) {
   const buildingSlot = el.querySelector<HTMLElement>(".building-slot")!;
   buildingSlot.title = meta.destinationName;
 
-  const spriteKey = `${task.category}:${isDone ? "1" : "0"}:${task.sourceApp}`;
+  const runnerOverride =
+    currentSnapshot?.settings.categoryRunners?.[task.category] ||
+    DEFAULT_CATEGORY_RUNNER[task.category];
+  const spriteKey = `${task.category}:${isDone ? "1" : "0"}:${task.sourceApp}:${runnerOverride}`;
   if (el.dataset.spriteKey !== spriteKey) {
     el.dataset.spriteKey = spriteKey;
     el.querySelector(".plaque-icon")!.innerHTML = getCategoryIconSvg(
@@ -325,7 +359,8 @@ function updateTerraceElement(el: HTMLElement, task: TaskItem) {
     el.querySelector(".runner-sprite")!.innerHTML = getRunnerSvg(
       task.category,
       isDone,
-      task.sourceApp
+      task.sourceApp,
+      runnerOverride
     );
     el.querySelector(".building-sprite")!.innerHTML = getBuildingSvg(
       task.category,
@@ -381,15 +416,18 @@ function syncSettingsDrawer(snap: AppSnapshot) {
     settingsListsInitialized = true;
 
     catContainer.innerHTML = CATEGORIES.map((c) => {
+      const opts = RUNNER_OPTIONS.map(
+        (r) => `<option value="${r.key}">${r.label}</option>`
+      ).join("");
       return `
-        <label class="switch-item" style="--soft:${c.softBg}">
-          <div class="switch-avatar">${getRunnerSvg(c.key, false)}</div>
+        <div class="switch-item" style="--soft:${c.softBg}">
+          <div class="switch-avatar" data-avatar-cat="${c.key}">${getRunnerSvg(c.key, false)}</div>
           <div class="switch-info">
             <strong>${escapeHtml(c.label)}</strong>
-            <small>${escapeHtml(c.runnerName)} → ${escapeHtml(c.destinationName)}</small>
+            <select class="runner-pick" data-runner-cat="${c.key}" title="自选此赛道的小动物信使">${opts}</select>
           </div>
           <input type="checkbox" role="switch" data-cat="${c.key}" />
-        </label>
+        </div>
       `;
     }).join("");
 
@@ -398,6 +436,16 @@ function syncSettingsDrawer(snap: AppSnapshot) {
         if (!currentSnapshot) return;
         const next = structuredClone(currentSnapshot.settings);
         next.enabledCategories[el.dataset.cat!] = el.checked;
+        invoke("update_settings", { settings: next });
+      };
+    });
+
+    catContainer.querySelectorAll<HTMLSelectElement>("select[data-runner-cat]").forEach((sel) => {
+      sel.onchange = () => {
+        if (!currentSnapshot) return;
+        const next = structuredClone(currentSnapshot.settings);
+        next.categoryRunners = next.categoryRunners || {};
+        next.categoryRunners[sel.dataset.runnerCat!] = sel.value;
         invoke("update_settings", { settings: next });
       };
     });
@@ -429,6 +477,17 @@ function syncSettingsDrawer(snap: AppSnapshot) {
   catContainer.querySelectorAll<HTMLInputElement>("input[data-cat]").forEach((el) => {
     const key = el.dataset.cat!;
     el.checked = snap.settings.enabledCategories[key] !== false;
+  });
+
+  catContainer.querySelectorAll<HTMLSelectElement>("select[data-runner-cat]").forEach((sel) => {
+    const cat = sel.dataset.runnerCat as keyof typeof DEFAULT_CATEGORY_RUNNER;
+    const chosen = snap.settings.categoryRunners?.[cat] || DEFAULT_CATEGORY_RUNNER[cat];
+    if (sel.value !== chosen) sel.value = chosen;
+    const avatarEl = catContainer.querySelector<HTMLElement>(`[data-avatar-cat="${cat}"]`);
+    if (avatarEl && avatarEl.dataset.runnerKey !== chosen) {
+      avatarEl.dataset.runnerKey = chosen;
+      avatarEl.innerHTML = getRunnerSvg(cat, false, undefined, chosen);
+    }
   });
 
   const connectedMap = new Map(
@@ -534,6 +593,7 @@ function renderChangelogMarkdown(md: string): string {
 function closeUpdateModal() {
   $("#update-modal").hidden = true;
   $("#modal-backdrop").hidden = true;
+  $("#update-progress-wrap").hidden = true;
   pendingDownloadUrl = null;
 }
 
@@ -700,8 +760,14 @@ async function init() {
   $("#btn-modal-primary").onclick = async () => {
     if (!pendingDownloadUrl) return;
     const btn = $<HTMLButtonElement>("#btn-modal-primary");
+    const progWrap = $("#update-progress-wrap");
+    const progFill = $("#update-progress-fill");
+    const progText = $("#update-progress-text");
     btn.disabled = true;
-    btn.textContent = "正在下载安装包...";
+    btn.textContent = "正在下载...";
+    progWrap.hidden = false;
+    progFill.style.width = "4%";
+    progText.textContent = "正在连接更新服务器...";
     try {
       const msg = await invoke<string>("install_update", {
         downloadUrl: pendingDownloadUrl,
@@ -710,6 +776,7 @@ async function init() {
       closeUpdateModal();
     } catch (err) {
       showToast(`⚠️ ${String(err)}`, 5000);
+      progText.textContent = `下载失败：${String(err)}`;
       btn.disabled = false;
       btn.textContent = "重新下载并更新";
     }
@@ -817,9 +884,27 @@ async function init() {
     invoke("update_settings", { settings: next });
   };
 
-  // Subscribe to backend state & completion events
+  // Subscribe to backend state, download progress & completion events
   await listen<AppSnapshot>("state-updated", (event) => {
     render(event.payload);
+  });
+
+  await listen<UpdateProgressEvent>("update-download-progress", (event) => {
+    const p = event.payload;
+    const wrap = $("#update-progress-wrap");
+    const fill = $("#update-progress-fill");
+    const text = $("#update-progress-text");
+    wrap.hidden = false;
+    const mb = (n: number) => (n / (1024 * 1024)).toFixed(1);
+    if (p.percent !== null) {
+      fill.style.width = `${Math.max(4, p.percent)}%`;
+      const sizeStr =
+        p.totalBytes > 0 ? ` · ${mb(p.downloadedBytes)} / ${mb(p.totalBytes)} MB` : "";
+      text.textContent = `${p.message} ${p.percent}%${sizeStr}`;
+    } else {
+      fill.style.width = "35%";
+      text.textContent = `${p.message}（已下载 ${mb(p.downloadedBytes)} MB）`;
+    }
   });
 
   await listen<TaskCompletedEvent>("task-completed", (event) => {

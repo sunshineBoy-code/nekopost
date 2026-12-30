@@ -325,6 +325,53 @@ fn hide_to_tray(app: AppHandle) {
     }
 }
 
+#[tauri::command]
+fn focus_vscode_window() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindowVisible,
+            SetForegroundWindow, ShowWindow, SW_RESTORE,
+        };
+
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let len = GetWindowTextLengthW(hwnd);
+            if len <= 0 || len > 512 {
+                return 1;
+            }
+            let mut buf = vec![0u16; (len + 1) as usize];
+            let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if copied <= 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&buf[..copied as usize]);
+            if title.contains("Visual Studio Code") {
+                let target = lparam as *mut HWND;
+                *target = hwnd;
+                return 0; // stop enumerating
+            }
+            1
+        }
+
+        let mut found: HWND = std::ptr::null_mut();
+        unsafe {
+            EnumWindows(Some(enum_cb), (&mut found as *mut HWND) as LPARAM);
+            if !found.is_null() {
+                if IsIconic(found) != 0 {
+                    ShowWindow(found, SW_RESTORE);
+                }
+                SetForegroundWindow(found);
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn check_and_wake_existing_instance() -> bool {
     use std::io::Write;
     use std::net::{SocketAddr, TcpStream};
@@ -500,6 +547,7 @@ pub fn run() {
             minimize_main,
             toggle_maximize_main,
             hide_to_tray,
+            focus_vscode_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 进度小镇");

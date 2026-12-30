@@ -2,7 +2,7 @@
   "name": "nekopost-vscode",
   "displayName": "码猫驿站 · VS Code 伴侣",
   "description": "将 VS Code 任务与终端长耗时命令（编译、测试、依赖安装等）实时推送到桌面端「码猫驿站」",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "publisher": "nekopost",
   "engines": {
     "vscode": "^1.85.0"

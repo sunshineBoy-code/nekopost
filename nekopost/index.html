@@ -165,7 +165,7 @@
           </div>
 
           <div class="api-box">
-            <div class="api-title">码猫驿站 · <span id="app-version">v0.0.2</span></div>
+            <div class="api-title">码猫驿站 · <span id="app-version">v0.0.3</span></div>
             <p>专为 VS Code 打造的 16-bit 像素风开发进度伴侣（快捷键 Ctrl+Alt+M 切换模式）。</p>
           </div>
         </div>
@@ -182,6 +182,12 @@
           <button id="btn-close-modal" class="tb-icon-btn" title="关闭">✕</button>
         </div>
         <div id="modal-body" class="modal-body changelog-view"></div>
+        <div id="update-progress-wrap" class="update-progress-wrap" hidden>
+          <div class="update-progress-bar">
+            <div id="update-progress-fill" class="update-progress-fill"></div>
+          </div>
+          <div id="update-progress-text" class="update-progress-text">正在准备下载...</div>
+        </div>
         <div class="modal-foot">
           <button id="btn-modal-secondary" class="soft-btn" style="flex:none;padding:7px 14px">关闭</button>
           <button id="btn-modal-primary" class="primary-btn" hidden>立即下载并更新</button>

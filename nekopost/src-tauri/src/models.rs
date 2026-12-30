@@ -145,6 +145,8 @@ pub struct AppSettings {
     pub mini_x: Option<i32>,
     #[serde(default)]
     pub mini_y: Option<i32>,
+    #[serde(default)]
+    pub category_runners: HashMap<String, String>,
 }
 
 impl Default for AppSettings {
@@ -172,6 +174,7 @@ impl Default for AppSettings {
             update_url: default_update_url(),
             mini_x: None,
             mini_y: None,
+            category_runners: HashMap::new(),
         }
     }
 }
@@ -253,4 +256,13 @@ pub struct UpdateInfo {
     pub changelog: String,
     pub download_url: Option<String>,
     pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressEvent {
+    pub percent: Option<u32>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub message: String,
 }

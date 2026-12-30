@@ -1,10 +1,11 @@
-use crate::models::UpdateInfo;
+use crate::models::{UpdateInfo, UpdateProgressEvent};
 use crate::state::APP_VERSION;
 use serde_json::Value;
-use std::process::Command;
+use std::fs;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -13,6 +14,8 @@ pub const DEFAULT_UPDATE_URL: &str =
     "https://api.github.com/repos/sunshineBoy-code/nekopost/releases/latest";
 
 pub const EMBEDDED_CHANGELOG: &str = include_str!("../../CHANGELOG.md");
+
+const CN_MIRROR_PREFIXES: &[&str] = &["https://ghfast.top/", "https://gh-proxy.com/"];
 
 fn parse_semver(ver: &str) -> (u32, u32, u32) {
     let clean = ver.trim().trim_start_matches(['v', 'V']);
@@ -47,7 +50,7 @@ pub fn check_for_updates(custom_url: &str) -> Result<UpdateInfo, String> {
         "-H",
         "Accept: application/vnd.github+json",
         "-H",
-        &format!("User-Agent: ProgressTown/{}", APP_VERSION),
+        &format!("User-Agent: NekoPost/{}", APP_VERSION),
         url,
     ]);
     #[cfg(windows)]
@@ -73,18 +76,12 @@ pub fn check_for_updates(custom_url: &str) -> Result<UpdateInfo, String> {
     let json: Value = serde_json::from_str(&raw)
         .map_err(|_| "更新源返回的不是有效的 JSON 格式".to_string())?;
 
-    // GitHub API error (e.g. private repo or no release published yet)
     if let Some(msg) = json.get("message").and_then(|v| v.as_str()) {
         if json.get("tag_name").is_none() && json.get("version").is_none() {
-            return Err(format!(
-                "暂未获取到公开的新版本（{}）。如仓库为私有，请在设置中配置自定义更新源 JSON 地址。",
-                msg
-            ));
+            return Err(format!("暂未获取到公开的新版本（{}）", msg));
         }
     }
 
-    // Format 1: GitHub Releases API (`tag_name`, `body`, `assets`)
-    // Format 2: Custom latest.json (`version`, `changelog` / `notes`, `downloadUrl` / `url`)
     let latest_raw = json
         .get("tag_name")
         .or_else(|| json.get("version"))
@@ -131,14 +128,12 @@ pub fn check_for_updates(custom_url: &str) -> Result<UpdateInfo, String> {
 }
 
 fn extract_download_url(json: &Value) -> Option<String> {
-    // 1. Custom latest.json explicit downloadUrl
     if let Some(url) = json.get("downloadUrl").and_then(|v| v.as_str()) {
         if !url.trim().is_empty() {
             return Some(url.to_string());
         }
     }
 
-    // 2. GitHub Releases API assets (prefer NSIS setup .exe, then any .exe, then .msi)
     if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
         let find_asset = |predicate: &dyn Fn(&str) -> bool| -> Option<String> {
             assets.iter().find_map(|a| {
@@ -165,7 +160,6 @@ fn extract_download_url(json: &Value) -> Option<String> {
         }
     }
 
-    // 3. Custom latest.json `url` ONLY if this is NOT a GitHub Releases API payload
     if json.get("tag_name").is_none() {
         if let Some(url) = json.get("url").and_then(|v| v.as_str()) {
             if !url.trim().is_empty() {
@@ -174,10 +168,145 @@ fn extract_download_url(json: &Value) -> Option<String> {
         }
     }
 
-    // 4. Fallback to GitHub Release web page (never the raw api.github.com JSON url)
     json.get("html_url")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
+}
+
+fn build_candidate_urls(primary: &str) -> Vec<(String, &'static str)> {
+    let mut candidates = vec![(primary.to_string(), "正在从 GitHub 下载安装包...")];
+    if primary.starts_with("https://github.com/") {
+        for (idx, prefix) in CN_MIRROR_PREFIXES.iter().enumerate() {
+            let label = if idx == 0 {
+                "直连较慢，正在切换国内加速通道 1..."
+            } else {
+                "正在切换国内加速通道 2..."
+            };
+            candidates.push((format!("{}{}", prefix, primary), label));
+        }
+    }
+    candidates
+}
+
+fn probe_content_length(url: &str) -> u64 {
+    let mut cmd = Command::new("curl.exe");
+    cmd.args(["-sSLI", "--connect-timeout", "6", "-m", "10", url]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(out) = cmd.output() else { return 0 };
+    if !out.status.success() {
+        return 0;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut last_len = 0u64;
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("content-length:") {
+            if let Ok(n) = rest.trim().parse::<u64>() {
+                if n > 0 {
+                    last_len = n;
+                }
+            }
+        }
+    }
+    last_len
+}
+
+fn download_with_progress(
+    app: &AppHandle,
+    url: &str,
+    target_path: &std::path::Path,
+    status_label: &str,
+) -> Result<(), String> {
+    let _ = fs::remove_file(target_path);
+    let total_bytes = probe_content_length(url);
+
+    let _ = app.emit(
+        "update-download-progress",
+        UpdateProgressEvent {
+            percent: if total_bytes > 0 { Some(0) } else { None },
+            downloaded_bytes: 0,
+            total_bytes,
+            message: status_label.to_string(),
+        },
+    );
+
+    let target_str = target_path.to_string_lossy().to_string();
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-sSL",
+        "--fail",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "180",
+        "-o",
+        &target_str,
+        url,
+    ])
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("无法启动下载进程：{}", e))?;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    let final_size = fs::metadata(target_path).map(|m| m.len()).unwrap_or(0);
+                    if final_size < 100_000 {
+                        let _ = fs::remove_file(target_path);
+                        return Err("下载文件不完整".to_string());
+                    }
+                    let _ = app.emit(
+                        "update-download-progress",
+                        UpdateProgressEvent {
+                            percent: Some(100),
+                            downloaded_bytes: final_size,
+                            total_bytes: total_bytes.max(final_size),
+                            message: "下载完成，正在静默安装并重启...".to_string(),
+                        },
+                    );
+                    return Ok(());
+                } else {
+                    let _ = fs::remove_file(target_path);
+                    return Err("下载通道连接失败".to_string());
+                }
+            }
+            Ok(None) => {
+                let cur = fs::metadata(target_path).map(|m| m.len()).unwrap_or(0);
+                let pct = if total_bytes > 0 {
+                    Some(((cur as f64 / total_bytes as f64) * 100.0).min(99.0) as u32)
+                } else {
+                    None
+                };
+                let _ = app.emit(
+                    "update-download-progress",
+                    UpdateProgressEvent {
+                        percent: pct,
+                        downloaded_bytes: cur,
+                        total_bytes,
+                        message: status_label.to_string(),
+                    },
+                );
+                thread::sleep(Duration::from_millis(220));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(target_path);
+                return Err(format!("监控下载进程失败：{}", e));
+            }
+        }
+    }
 }
 
 pub fn download_and_install_update(app: AppHandle, download_url: &str) -> Result<String, String> {
@@ -202,56 +331,66 @@ pub fn download_and_install_update(app: AppHandle, download_url: &str) -> Result
     }
 
     let ext = if lower.contains(".msi") { "msi" } else { "exe" };
-    let target = std::env::temp_dir().join(format!("ProgressTown-Update-Setup.{}", ext));
+    let target = std::env::temp_dir().join(format!("NekoPost-Update-Setup.{}", ext));
+
+    let candidates = build_candidate_urls(url);
+    let mut last_err = "下载安装包失败，请检查网络连接".to_string();
+    let mut downloaded = false;
+
+    for (cand_url, label) in candidates {
+        match download_with_progress(&app, &cand_url, &target, label) {
+            Ok(()) => {
+                downloaded = true;
+                break;
+            }
+            Err(e) => {
+                last_err = e;
+            }
+        }
+    }
+
+    if !downloaded {
+        return Err(last_err);
+    }
+
     let target_str = target.to_string_lossy().to_string();
-
-    let mut cmd = Command::new("curl.exe");
-    cmd.args([
-        "-sSL",
-        "--fail",
-        "-m",
-        "180",
-        "-o",
-        &target_str,
-        url,
-    ]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let out = cmd
-        .output()
-        .map_err(|e| format!("下载安装包失败：{}", e))?;
-
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            "下载安装包失败，请检查网络连接".to_string()
-        } else {
-            format!("下载安装包失败：{}", err)
-        });
-    }
+    let current_exe = std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().to_string());
 
     if ext == "msi" {
         Command::new("msiexec.exe")
-            .args(["/i", &target_str])
+            .args(["/i", &target_str, "/passive"])
             .spawn()
             .map_err(|e| format!("无法启动安装程序：{}", e))?;
+    } else if lower.contains("setup") {
+        // Silent NSIS upgrade (/S) followed by automatic relaunch of the updated app
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let relaunch_cmd = if let Some(exe) = current_exe {
+                format!("timeout /t 1 /nobreak >nul & \"{}\" /S & start \"\" \"{}\"", target_str, exe)
+            } else {
+                format!("timeout /t 1 /nobreak >nul & \"{}\" /S", target_str)
+            };
+            Command::new("cmd.exe")
+                .args(["/C", &relaunch_cmd])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("无法启动静默更新：{}", e))?;
+        }
     } else {
         Command::new(&target)
             .spawn()
             .map_err(|e| format!("无法启动安装程序：{}", e))?;
     }
 
-    // Exit current instance briefly after launching installer so files can be replaced cleanly
     thread::spawn(move || {
-        thread::sleep(Duration::from_millis(600));
+        thread::sleep(Duration::from_millis(450));
         app.exit(0);
     });
 
-    Ok("安装包已下载并启动，软件将自动退出以完成更新".to_string())
+    Ok("更新包已下载，正在静默安装并自动重启新版...".to_string())
 }
 
 #[cfg(test)]
@@ -261,10 +400,10 @@ mod tests {
     #[test]
     fn test_semver_comparison() {
         assert!(is_newer_version("0.0.1", "0.0.2"));
-        assert!(is_newer_version("0.0.1", "v0.1.0"));
+        assert!(is_newer_version("0.0.2", "v0.0.3"));
         assert!(is_newer_version("0.9.9", "1.0.0"));
-        assert!(!is_newer_version("0.0.2", "0.0.2"));
-        assert!(!is_newer_version("0.0.2", "0.0.1"));
+        assert!(!is_newer_version("0.0.3", "0.0.3"));
+        assert!(!is_newer_version("0.0.3", "0.0.2"));
         assert!(!is_newer_version("1.0.0", "0.9.9"));
     }
 
@@ -272,22 +411,29 @@ mod tests {
     fn test_github_release_picks_setup_asset_not_api_url() {
         let gh_json: Value = serde_json::json!({
             "url": "https://api.github.com/repos/sunshineBoy-code/nekopost/releases/503492845",
-            "html_url": "https://github.com/sunshineBoy-code/nekopost/releases/tag/v0.0.2",
-            "tag_name": "v0.0.2",
+            "html_url": "https://github.com/sunshineBoy-code/nekopost/releases/tag/v0.0.3",
+            "tag_name": "v0.0.3",
             "assets": [
                 {
-                    "name": "NekoPost_v0.0.2_portable.exe",
-                    "browser_download_url": "https://github.com/sunshineBoy-code/nekopost/releases/download/v0.0.2/NekoPost_v0.0.2_portable.exe"
+                    "name": "NekoPost_v0.0.3_portable.exe",
+                    "browser_download_url": "https://github.com/sunshineBoy-code/nekopost/releases/download/v0.0.3/NekoPost_v0.0.3_portable.exe"
                 },
                 {
-                    "name": "NekoPost_v0.0.2_x64-setup.exe",
-                    "browser_download_url": "https://github.com/sunshineBoy-code/nekopost/releases/download/v0.0.2/NekoPost_v0.0.2_x64-setup.exe"
+                    "name": "NekoPost_v0.0.3_x64-setup.exe",
+                    "browser_download_url": "https://github.com/sunshineBoy-code/nekopost/releases/download/v0.0.3/NekoPost_v0.0.3_x64-setup.exe"
                 }
             ]
         });
         assert_eq!(
             extract_download_url(&gh_json).as_deref(),
-            Some("https://github.com/sunshineBoy-code/nekopost/releases/download/v0.0.2/NekoPost_v0.0.2_x64-setup.exe")
+            Some("https://github.com/sunshineBoy-code/nekopost/releases/download/v0.0.3/NekoPost_v0.0.3_x64-setup.exe")
         );
+    }
+
+    #[test]
+    fn test_cn_mirror_fallback_urls() {
+        let cands = build_candidate_urls("https://github.com/sunshineBoy-code/nekopost/releases/download/v0.0.3/NekoPost_v0.0.3_x64-setup.exe");
+        assert_eq!(cands.len(), 3);
+        assert!(cands[1].0.starts_with("https://ghfast.top/https://github.com/"));
     }
 }

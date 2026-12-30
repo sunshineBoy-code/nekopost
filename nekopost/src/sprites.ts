@@ -8,7 +8,8 @@ import { TaskCategory } from "./types";
 export function getRunnerSvg(
   category: TaskCategory,
   done = false,
-  sourceApp?: string
+  sourceApp?: string,
+  runnerOverride?: string
 ): string {
   const medal = done
     ? `<rect x="15" y="16" width="4" height="4" fill="#ffd23f" stroke="#223832" stroke-width="0.8"/>
@@ -16,7 +17,20 @@ export function getRunnerSvg(
     : "";
   const shadow = `<ellipse cx="16" cy="23.5" rx="9" ry="2" fill="rgba(20, 42, 34, 0.28)"/>`;
 
-  switch (category) {
+  const effectiveCat: TaskCategory =
+    runnerOverride === "cat"
+      ? "build"
+      : runnerOverride === "bunny"
+      ? "test"
+      : runnerOverride === "bear"
+      ? "deps"
+      : runnerOverride === "panda"
+      ? "index"
+      : runnerOverride === "fox"
+      ? "run"
+      : category;
+
+  switch (effectiveCat) {
     case "build": {
       const isIdea = sourceApp === "IntelliJ IDEA";
       const scarf = isIdea ? "#d63f6e" : "#2b8ae2";

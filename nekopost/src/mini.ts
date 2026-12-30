@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   AppSnapshot,
+  DEFAULT_CATEGORY_RUNNER,
   TaskItem,
   calcIndeterminatePct,
   formatElapsed,
@@ -13,6 +14,7 @@ const $ = <T extends HTMLElement>(sel: string) =>
   document.querySelector<T>(sel)!;
 
 let lastRoofLit: boolean | null = null;
+let lastCategoryRunners: Record<string, string> = {};
 
 const MINI_TREE_SVG = `<svg viewBox="0 0 18 24" shape-rendering="crispEdges" class="pixel-svg">
   <rect x="7" y="16" width="4" height="8" fill="#8b5a34" stroke="#223832" stroke-width="0.9"/>
@@ -40,6 +42,7 @@ const MINI_WINDMILL_SVG = `<svg viewBox="0 0 22 28" shape-rendering="crispEdges"
 </svg>`;
 
 function renderMini(snap: AppSnapshot) {
+  lastCategoryRunners = snap.settings.categoryRunners || {};
   const allDone =
     snap.tasks.length > 0 && snap.tasks.every((t) => t.status === "done");
   $("#mini-card").classList.toggle("all-done", allDone);
@@ -216,13 +219,16 @@ function updateMiniRow(el: HTMLElement, task: TaskItem) {
   valEl.classList.toggle("done", isDone);
   valEl.classList.toggle("failed", isFailed);
 
-  const spriteKey = `${task.category}:${isDone ? "1" : "0"}:${task.sourceApp}`;
+  const runnerOverride =
+    lastCategoryRunners[task.category] || DEFAULT_CATEGORY_RUNNER[task.category];
+  const spriteKey = `${task.category}:${isDone ? "1" : "0"}:${task.sourceApp}:${runnerOverride}`;
   if (el.dataset.spriteKey !== spriteKey) {
     el.dataset.spriteKey = spriteKey;
     el.querySelector(".mini-runner")!.innerHTML = getRunnerSvg(
       task.category,
       isDone,
-      task.sourceApp
+      task.sourceApp,
+      runnerOverride
     );
   }
 }

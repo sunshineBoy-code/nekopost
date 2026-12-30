@@ -41,6 +41,39 @@ export interface AppSettings {
   minDurationSecs: number;
   autoCheckUpdate: boolean;
   updateUrl: string;
+  categoryRunners?: Record<string, string>;
+}
+
+export type RunnerKey = "cat" | "bunny" | "bear" | "panda" | "fox";
+
+export const RUNNER_OPTIONS: { key: RunnerKey; label: string }[] = [
+  { key: "cat", label: "🐱 小猫" },
+  { key: "bunny", label: "🐰 小白兔" },
+  { key: "bear", label: "🐻 小熊" },
+  { key: "panda", label: "🐼 熊猫" },
+  { key: "fox", label: "🦊 小狐狸" },
+];
+
+export const DEFAULT_CATEGORY_RUNNER: Record<TaskCategory, RunnerKey> = {
+  build: "cat",
+  test: "bunny",
+  deps: "bear",
+  index: "panda",
+  run: "fox",
+};
+
+export interface UpdateProgressEvent {
+  percent: number | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+}
+
+export function getMilestoneBadge(completed: number): string | null {
+  if (completed >= 25) return "👑 驿站传奇";
+  if (completed >= 10) return "🔥 高产码农";
+  if (completed >= 3) return "🌱 渐入佳境";
+  return null;
 }
 
 export interface UpdateInfo {
