@@ -364,23 +364,23 @@ pub fn download_and_install_update(app: AppHandle, download_url: &str) -> Result
             .spawn()
             .map_err(|e| format!("无法启动安装程序：{}", e))?;
     } else if lower.contains("setup") {
-        // Silent NSIS upgrade (/S) followed by automatic relaunch via PowerShell (single-quoted paths avoid cmd.exe quote escaping bugs)
+        // Silent NSIS upgrade (/S) followed by automatic relaunch of the newly installed exe
+        // (resolved from Start Menu shortcut so updating from a portable exe still launches the installed new version)
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             let esc_ps = |s: &str| s.replace('\'', "''");
-            let ps_script = if let Some(exe) = current_exe {
-                format!(
-                    "Start-Sleep -Milliseconds 1200; Start-Process -FilePath '{}' -ArgumentList '/S' -Wait; Start-Process -FilePath '{}'",
-                    esc_ps(&target_str),
-                    esc_ps(&exe)
-                )
-            } else {
-                format!(
-                    "Start-Sleep -Milliseconds 1200; Start-Process -FilePath '{}' -ArgumentList '/S' -Wait",
-                    esc_ps(&target_str)
-                )
-            };
+            let fallback = current_exe.as_deref().unwrap_or("");
+            let ps_script = format!(
+                "Start-Sleep -Milliseconds 1200; \
+                 Start-Process -FilePath '{}' -ArgumentList '/S' -Wait; \
+                 $target = '{}'; \
+                 $lnk = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\码猫驿站.lnk'; \
+                 if (Test-Path $lnk) {{ try {{ $t = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath; if ($t -and (Test-Path $t)) {{ $target = $t }} }} catch {{}} }}; \
+                 if ($target -and (Test-Path $target)) {{ Start-Process -FilePath $target }}",
+                esc_ps(&target_str),
+                esc_ps(fallback)
+            );
             Command::new("powershell.exe")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
                 .creation_flags(CREATE_NO_WINDOW)
