@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub const API_PORT: u16 = 47821;
-pub const APP_VERSION: &str = "0.1.0";
+pub const APP_VERSION: &str = "0.2.0";
 const TASK_TTL_SECS: i64 = 30 * 60;
 const IDE_HEARTBEAT_TTL_SECS: i64 = 90;
 const MAX_HISTORY_ENTRIES: usize = 20;
@@ -32,6 +32,7 @@ struct InnerState {
     total_duration_secs: u64,
     history_today: Vec<TaskHistoryEntry>,
     daily_summaries: Vec<DailySummary>,
+    task_avg_durations: HashMap<String, (u64, u32)>,
     storage_path: PathBuf,
 }
 
@@ -79,11 +80,13 @@ impl AppState {
         let mut total_duration_secs = 0;
         let mut history_today = Vec::new();
         let mut daily_summaries = Vec::new();
+        let mut task_avg_durations = HashMap::new();
 
         if let Ok(raw) = fs::read_to_string(&storage_path) {
             if let Ok(saved) = serde_json::from_str::<PersistedData>(&raw) {
                 settings = saved.settings;
                 daily_summaries = saved.daily_summaries;
+                task_avg_durations = saved.task_avg_durations;
                 for key in ["build", "test", "deps", "index", "run"] {
                     settings
                         .enabled_categories
@@ -129,6 +132,7 @@ impl AppState {
                 total_duration_secs,
                 history_today,
                 daily_summaries,
+                task_avg_durations,
                 storage_path,
             }),
         }
@@ -167,6 +171,7 @@ impl AppState {
             total_duration_secs: state.total_duration_secs,
             history_today: state.history_today.clone(),
             daily_summaries: state.daily_summaries.clone(),
+            task_avg_durations: state.task_avg_durations.clone(),
         };
         if let Ok(json) = serde_json::to_string_pretty(&payload) {
             let _ = fs::write(&state.storage_path, json);
@@ -187,6 +192,10 @@ impl AppState {
         }
     }
 
+    fn duration_key(project: &Option<String>, title: &str) -> String {
+        format!("{}|{}", project.as_deref().unwrap_or(""), title)
+    }
+
     fn push_history_locked(
         state: &mut InnerState,
         title: String,
@@ -198,6 +207,17 @@ impl AppState {
     ) {
         if status == TaskStatus::Done {
             state.completed_today += 1;
+            if duration_secs >= 3 {
+                let key = Self::duration_key(&project, &title);
+                let entry = state.task_avg_durations.entry(key).or_insert((0, 0));
+                entry.0 = entry.0.saturating_add(duration_secs);
+                entry.1 = entry.1.saturating_add(1);
+                if state.task_avg_durations.len() > 120 {
+                    if let Some(first_key) = state.task_avg_durations.keys().next().cloned() {
+                        state.task_avg_durations.remove(&first_key);
+                    }
+                }
+            }
         } else if status == TaskStatus::Failed {
             state.failed_today += 1;
         }
@@ -364,8 +384,10 @@ impl AppState {
             project: input.project,
             title: input.title.clone(),
             detail: input.detail,
+            url: input.url,
             status: input.status,
             progress: if is_done { Some(100.0) } else { clamped },
+            estimated_secs: None,
             started_at,
             updated_at: now,
             is_demo: false,
@@ -501,8 +523,10 @@ impl AppState {
                         project: input.project,
                         title: input.title,
                         detail: input.detail,
+                        url: input.url,
                         status: input.status,
                         progress: input.progress.map(|p| p.clamp(0.0, 100.0)),
+                        estimated_secs: None,
                         started_at,
                         updated_at: now,
                         is_demo: false,
@@ -559,7 +583,22 @@ impl AppState {
         let mut state = self.inner.lock().unwrap();
         Self::roll_date_if_needed(&mut state);
 
-        let mut tasks: Vec<TaskItem> = state.real_tasks.values().cloned().collect();
+        let mut tasks: Vec<TaskItem> = state
+            .real_tasks
+            .values()
+            .cloned()
+            .map(|mut t| {
+                if t.status == TaskStatus::Running && t.progress.is_none() {
+                    let key = Self::duration_key(&t.project, &t.title);
+                    if let Some(&(sum, cnt)) = state.task_avg_durations.get(&key) {
+                        if cnt > 0 {
+                            t.estimated_secs = Some((sum / cnt as u64).max(3));
+                        }
+                    }
+                }
+                t
+            })
+            .collect();
 
         let enabled_cats = &state.settings.enabled_categories;
         let enabled_ides = &state.settings.enabled_ides;
@@ -683,6 +722,7 @@ mod tests {
                 total_duration_secs: 0,
                 history_today: Vec::new(),
                 daily_summaries: Vec::new(),
+                task_avg_durations: HashMap::new(),
                 storage_path,
             }),
         }
@@ -698,6 +738,7 @@ mod tests {
             project: Some("demo".to_string()),
             title: "pnpm build".to_string(),
             detail: None,
+            url: None,
             status,
             progress: None,
             started_at: None,
@@ -726,6 +767,7 @@ mod tests {
             project: None,
             title: "build 1".to_string(),
             detail: None,
+            url: None,
             status: TaskStatus::Done,
             progress: Some(100.0),
             started_at: None,
@@ -740,6 +782,7 @@ mod tests {
             project: None,
             title: "test 2".to_string(),
             detail: None,
+            url: None,
             status: TaskStatus::Running,
             progress: None,
             started_at: None,

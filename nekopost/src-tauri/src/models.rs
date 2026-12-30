@@ -46,8 +46,12 @@ pub struct TaskItem {
     pub title: String,
     #[serde(default)]
     pub detail: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
     pub status: TaskStatus,
     pub progress: Option<f32>,
+    #[serde(default)]
+    pub estimated_secs: Option<u64>,
     pub started_at: i64,
     pub updated_at: i64,
     #[serde(default)]
@@ -65,6 +69,8 @@ pub struct TaskInput {
     pub title: String,
     #[serde(default)]
     pub detail: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
     pub status: TaskStatus,
     pub progress: Option<f32>,
     #[serde(default)]
@@ -134,6 +140,14 @@ fn default_pomodoro_mins() -> u32 {
     25
 }
 
+fn default_sound_volume() -> u8 {
+    80
+}
+
+fn default_sound_style() -> String {
+    "8bit".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -177,6 +191,10 @@ pub struct AppSettings {
     pub weather: String,
     #[serde(default = "default_pomodoro_mins")]
     pub pomodoro_mins: u32,
+    #[serde(default = "default_sound_volume")]
+    pub sound_volume: u8,
+    #[serde(default = "default_sound_style")]
+    pub sound_style: String,
 }
 
 impl Default for AppSettings {
@@ -212,6 +230,8 @@ impl Default for AppSettings {
             time_theme: default_time_theme(),
             weather: default_weather(),
             pomodoro_mins: default_pomodoro_mins(),
+            sound_volume: default_sound_volume(),
+            sound_style: default_sound_style(),
         }
     }
 }
@@ -291,6 +311,8 @@ pub struct PersistedData {
     pub history_today: Vec<TaskHistoryEntry>,
     #[serde(default)]
     pub daily_summaries: Vec<DailySummary>,
+    #[serde(default)]
+    pub task_avg_durations: HashMap<String, (u64, u32)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

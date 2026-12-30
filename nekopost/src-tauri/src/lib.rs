@@ -326,6 +326,35 @@ fn hide_to_tray(app: AppHandle) {
 }
 
 #[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("无效链接".to_string());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("cmd.exe")
+            .args(["/C", "start", "", trimmed])
+            .creation_flags(0x08000000)
+            .spawn();
+    }
+    Ok(())
+}
+
+fn cleanup_temp_installers() {
+    let tmp = std::env::temp_dir();
+    for name in [
+        "NekoPost-Update-Setup.exe",
+        "NekoPost-Update-Setup.msi",
+        "ProgressTown-Update-Setup.exe",
+        "ProgressTown-Update-Setup.msi",
+    ] {
+        let _ = std::fs::remove_file(tmp.join(name));
+    }
+}
+
+#[tauri::command]
 fn notify_pomodoro_done(mins: u32) {
     adapters::send_windows_toast_async(
         format!("🍅 码猫驿站 · {} 分钟专注完成！", mins),
@@ -527,6 +556,9 @@ pub fn run() {
                 });
             }
 
+            // Clean up any leftover update installer in %TEMP%
+            cleanup_temp_installers();
+
             // Silently upgrade already-installed VS Code extension to match current app version
             let _ = install_or_upgrade_vscode_extension(true);
 
@@ -556,6 +588,7 @@ pub fn run() {
             toggle_maximize_main,
             hide_to_tray,
             focus_vscode_window,
+            open_external_url,
             notify_pomodoro_done,
         ])
         .run(tauri::generate_context!())

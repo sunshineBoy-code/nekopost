@@ -56,6 +56,10 @@ jobs:
           Copy-Item "nekopost/src-tauri/target/release/bundle/nsis/*-setup.exe" "dist-release/NekoPost_${tag}_x64-setup.exe" -Force
           Copy-Item "nekopost/src-tauri/target/release/nekopost.exe" "dist-release/NekoPost_${tag}_portable.exe" -Force
 
+          Push-Location nekopost/vscode-extension
+          npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository --out "../../dist-release/nekopost-vscode-${tag}.vsix"
+          Pop-Location
+
           $changelog = Get-Content "CHANGELOG.md" -Raw -Encoding UTF8
           $pattern = "(?ms)^## \[$([regex]::Escape($tag))\].*?(?=^## \[|\z)"
           if ($changelog -match $pattern) {
@@ -76,3 +80,4 @@ jobs:
           files: |
             dist-release/NekoPost_*_x64-setup.exe
             dist-release/NekoPost_*_portable.exe
+            dist-release/nekopost-vscode-*.vsix

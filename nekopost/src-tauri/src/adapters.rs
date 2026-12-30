@@ -203,11 +203,19 @@ fn start_system_and_ide_worker(app: AppHandle, state: Arc<AppState>) {
                 handle_completion_event(&app, &state, ev);
             }
 
-            // Poll GitHub Actions every 16 seconds when a repository is configured
+            // Poll GitHub Actions every 16 seconds when one or more repositories are configured (comma/semicolon separated)
             if tick_count % 8 == 0 {
-                let (repo, token) = state.github_config();
-                if !repo.trim().is_empty() {
-                    poll_github_actions(&app, &state, repo.trim(), token.trim(), &mut tracked_ci_runs);
+                let (repos_raw, token) = state.github_config();
+                let repos: Vec<&str> = repos_raw
+                    .split([',', '，', ';'])
+                    .map(|s| s.trim())
+                    .filter(|s| s.contains('/'))
+                    .take(5)
+                    .collect();
+                if !repos.is_empty() {
+                    for repo in repos {
+                        poll_github_actions(&app, &state, repo, token.trim(), &mut tracked_ci_runs);
+                    }
                 } else {
                     tracked_ci_runs.clear();
                 }
@@ -281,6 +289,10 @@ fn poll_github_actions(
             .get("head_branch")
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        let html_url = run
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
 
         if status_str == "queued" || status_str == "in_progress" {
             tracked_runs.insert(task_id.clone());
@@ -296,6 +308,7 @@ fn poll_github_actions(
                 project: Some(repo.split('/').last().unwrap_or(repo).to_string()),
                 title: wf_name.to_string(),
                 detail: Some(detail),
+                url: html_url,
                 status: TaskStatus::Running,
                 progress: None,
                 started_at: None,
@@ -314,6 +327,7 @@ fn poll_github_actions(
                 project: Some(repo.split('/').last().unwrap_or(repo).to_string()),
                 title: wf_name.to_string(),
                 detail: Some(detail),
+                url: html_url,
                 status: if ok {
                     TaskStatus::Done
                 } else {
@@ -609,6 +623,7 @@ fn scan_ide_processes(
                 project: None,
                 title,
                 detail: Some(detail),
+                url: None,
                 status: TaskStatus::Running,
                 progress: None,
                 started_at: Some(seen_at),
@@ -677,6 +692,7 @@ fn start_local_http_server(app: AppHandle, state: Arc<AppState>) {
                         project,
                         title,
                         detail,
+                        url: q.get("url").cloned().filter(|s| !s.is_empty()),
                         status: TaskStatus::Running,
                         progress: None,
                         started_at: None,
@@ -710,6 +726,7 @@ fn start_local_http_server(app: AppHandle, state: Arc<AppState>) {
                         project: q.get("project").cloned().filter(|s| !s.is_empty()),
                         title,
                         detail,
+                        url: q.get("url").cloned().filter(|s| !s.is_empty()),
                         status: if failed {
                             TaskStatus::Failed
                         } else {

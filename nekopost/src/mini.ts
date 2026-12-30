@@ -3,8 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import {
   AppSnapshot,
   DEFAULT_CATEGORY_RUNNER,
+  PomodoroTickEvent,
   TaskItem,
-  calcIndeterminatePct,
+  calcSmartProgress,
   formatElapsed,
   getTaskAccent,
 } from "./types";
@@ -164,10 +165,13 @@ function updateMiniRow(el: HTMLElement, task: TaskItem) {
   const isDone = task.status === "done";
   const isFailed = task.status === "failed";
   const isIndeterminate = !isDone && !isFailed && task.progress === null;
+  const smart = isIndeterminate
+    ? calcSmartProgress(task.startedAt, task.estimatedSecs)
+    : null;
   const pct = isDone
     ? 100
     : isIndeterminate
-    ? calcIndeterminatePct(task.startedAt)
+    ? smart!.pct
     : Math.round(task.progress ?? 0);
 
   el.classList.toggle("done", isDone);
@@ -181,6 +185,7 @@ function updateMiniRow(el: HTMLElement, task: TaskItem) {
   el.dataset.startedAt = String(task.startedAt);
   el.dataset.status = task.status;
   el.dataset.indeterminate = isIndeterminate ? "1" : "0";
+  el.dataset.estimatedSecs = task.estimatedSecs ? String(task.estimatedSecs) : "";
 
   const dotEl = el.querySelector<HTMLElement>(".mini-ide-dot")!;
   if (task.sourceApp === "VS Code") {
@@ -248,9 +253,11 @@ function tickMiniTimers() {
     .forEach((el) => {
       const started = Number(el.dataset.startedAt || 0);
       if (!started) return;
+      const est = Number(el.dataset.estimatedSecs || 0) || null;
+      const smart = calcSmartProgress(started, est, nowSec);
       const valEl = el.querySelector<HTMLElement>(".mini-val");
       if (valEl) valEl.textContent = formatElapsed(started, nowSec);
-      el.style.setProperty("--p", `${calcIndeterminatePct(started, nowSec)}%`);
+      el.style.setProperty("--p", `${smart.pct}%`);
     });
 }
 
@@ -260,6 +267,16 @@ async function init() {
 
   await listen<AppSnapshot>("state-updated", (event) => {
     renderMini(event.payload);
+  });
+
+  await listen<PomodoroTickEvent>("pomodoro-tick", (event) => {
+    const pill = $("#mini-pomo-pill");
+    if (event.payload.active && event.payload.text) {
+      pill.textContent = event.payload.text;
+      pill.hidden = false;
+    } else {
+      pill.hidden = true;
+    }
   });
 
   const initial = await invoke<AppSnapshot>("get_snapshot");

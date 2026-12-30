@@ -9,8 +9,10 @@ export interface TaskItem {
   project?: string | null;
   title: string;
   detail?: string | null;
+  url?: string | null;
   status: TaskStatus;
   progress: number | null;
+  estimatedSecs?: number | null;
   startedAt: number;
   updatedAt: number;
   isDemo?: boolean;
@@ -28,12 +30,21 @@ export type CompletionAction =
   | "webhook"
   | "sleep_after_countdown";
 
+export type SoundStyle = "8bit" | "chime" | "marimba";
+
+export interface PomodoroTickEvent {
+  active: boolean;
+  text: string;
+}
+
 export interface AppSettings {
   enabledCategories: Record<string, boolean>;
   enabledIdes: Record<string, boolean>;
   demoMode: boolean;
   demoAllDone: boolean;
   soundEnabled: boolean;
+  soundVolume?: number;
+  soundStyle?: SoundStyle;
   autoStart: boolean;
   completionAction: CompletionAction;
   webhookUrl: string;
@@ -262,4 +273,25 @@ export function calcIndeterminatePct(
 ): number {
   const elapsed = Math.max(0, nowSec - startedAtSec);
   return Math.min(86, Math.round(12 + 74 * (1 - Math.exp(-elapsed / 28))));
+}
+
+/** Smart ETA progress when historical average duration is known, falling back to asymptotic curve */
+export function calcSmartProgress(
+  startedAtSec: number,
+  estimatedSecs?: number | null,
+  nowSec = Math.floor(Date.now() / 1000)
+): { pct: number; etaText: string | null } {
+  if (estimatedSecs && estimatedSecs > 0) {
+    const elapsed = Math.max(0, nowSec - startedAtSec);
+    const pct = Math.max(5, Math.min(95, Math.round((elapsed / estimatedSecs) * 100)));
+    const remaining = Math.max(0, estimatedSecs - elapsed);
+    const etaText =
+      remaining > 60
+        ? `预计 ~${Math.floor(remaining / 60)}m${remaining % 60}s`
+        : remaining > 0
+        ? `预计 ~${remaining}s`
+        : "即将完成";
+    return { pct, etaText };
+  }
+  return { pct: calcIndeterminatePct(startedAtSec, nowSec), etaText: null };
 }

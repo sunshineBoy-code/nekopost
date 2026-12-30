@@ -4,7 +4,7 @@
   <p>专为 <strong>VS Code</strong> 打造的 Windows 16-bit 像素风开发进度伴侣</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-v0.1.0-23825c?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v0.2.0-23825c?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/platform-Windows-2b8ae2?style=flat-square" alt="Platform" />
     <img src="https://img.shields.io/badge/Tauri-v2%20%2B%20Rust-d63f6e?style=flat-square" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/license-MIT-c59310?style=flat-square" alt="License" />

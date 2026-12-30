@@ -120,9 +120,24 @@
           <div class="section-label">完成提醒与退场策略</div>
           <div class="demo-actions">
             <label class="toggle-row">
-              <span>冲线 8-bit 胜利音效</span>
+              <span>冲线胜利音效</span>
               <input type="checkbox" role="switch" id="toggle-sound" />
             </label>
+            <div class="field-row">
+              <label for="range-sound-volume">音效音量：<span id="label-sound-volume">80%</span></label>
+              <input type="range" id="range-sound-volume" min="0" max="100" step="5" value="80" />
+            </div>
+            <div class="field-row">
+              <label for="select-sound-style">音效风格</label>
+              <div class="webhook-row" style="margin-top:0">
+                <select id="select-sound-style" class="soft-select">
+                  <option value="8bit">🎮 经典 8-bit</option>
+                  <option value="chime">🎐 清脆风铃</option>
+                  <option value="marimba">🪵 轻柔木琴</option>
+                </select>
+                <button id="btn-test-sound" class="soft-btn" style="flex:none">试听</button>
+              </div>
+            </div>
             <label class="toggle-row" style="margin-top:8px">
               <span>随 Windows 开机自启</span>
               <input type="checkbox" role="switch" id="toggle-autostart" />
@@ -154,8 +169,6 @@
               />
               <button id="btn-test-webhook" class="soft-btn" style="flex:none">测试</button>
             </div>
-          </div>
-
             <div class="field-row">
               <label for="select-pomodoro">番茄钟专注时长</label>
               <select id="select-pomodoro" class="soft-select">
@@ -199,8 +212,8 @@
           <div class="section-label">云端 CI 与 AI / 终端联动</div>
           <div class="demo-actions">
             <div class="field-row" style="margin-top:0">
-              <label for="input-gh-repo">GitHub Actions 监听仓库（选填）</label>
-              <input type="text" id="input-gh-repo" class="soft-input" placeholder="例如：sunshineBoy-code/nekopost" />
+              <label for="input-gh-repo">GitHub Actions 监听仓库（选填，逗号分隔最多 5 个）</label>
+              <input type="text" id="input-gh-repo" class="soft-input" placeholder="owner/repo1, owner/repo2" />
             </div>
             <div class="field-row">
               <label for="input-gh-token">GitHub Token（私有仓库选填）</label>
@@ -224,7 +237,7 @@
           </div>
 
           <div class="api-box">
-            <div class="api-title">码猫驿站 · <span id="app-version">v0.1.0</span></div>
+            <div class="api-title">码猫驿站 · <span id="app-version">v0.2.0</span></div>
             <p>专为 VS Code 打造的 16-bit 像素风开发进度伴侣（快捷键 Ctrl+Alt+M 切换模式）。</p>
           </div>
         </div>

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import {
   AppSnapshot,
   CATEGORIES,
@@ -7,11 +7,12 @@ import {
   CompletionAction,
   DEFAULT_CATEGORY_RUNNER,
   RUNNER_OPTIONS,
+  SoundStyle,
   TaskCompletedEvent,
   TaskItem,
   UpdateInfo,
   UpdateProgressEvent,
-  calcIndeterminatePct,
+  calcSmartProgress,
   escapeHtml,
   formatElapsed,
   getMilestoneBadge,
@@ -135,16 +136,31 @@ function applySceneThemeAndWeather(snap: AppSnapshot, allDone: boolean) {
   }
 }
 
+function playCurrentVictory(allDone = false) {
+  const vol = currentSnapshot?.settings.soundVolume ?? 80;
+  const style = (currentSnapshot?.settings.soundStyle || "8bit") as SoundStyle;
+  playVictoryChime(allDone, vol, style);
+}
+
+function playCurrentFailure() {
+  const vol = currentSnapshot?.settings.soundVolume ?? 80;
+  const style = (currentSnapshot?.settings.soundStyle || "8bit") as SoundStyle;
+  playFailureTone(vol, style);
+}
+
 function updatePomodoroButton() {
   const btn = $("#btn-pomodoro");
   if (pomodoroTimer !== null) {
     const m = Math.floor(pomodoroRemaining / 60);
     const s = pomodoroRemaining % 60;
+    const text = `🍅 ${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
     btn.classList.add("active");
-    btn.innerHTML = `<span>🍅 ${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}</span>`;
+    btn.innerHTML = `<span>${text}</span>`;
+    emit("pomodoro-tick", { active: true, text }).catch(() => {});
   } else {
     btn.classList.remove("active");
     btn.innerHTML = `<span>🍅 专注</span>`;
+    emit("pomodoro-tick", { active: false, text: "" }).catch(() => {});
   }
 }
 
@@ -169,7 +185,7 @@ function togglePomodoro() {
       updatePomodoroButton();
       launchConfetti();
       if (currentSnapshot?.settings.soundEnabled) {
-        playVictoryChime(true);
+        playCurrentVictory(true);
       }
       invoke("notify_pomodoro_done", { mins: pomodoroTotalMins });
       showToast(`🍅 ${pomodoroTotalMins} 分钟专注完成！起身喝口水休息一下吧～`, 5500);
@@ -324,8 +340,15 @@ function createTerraceElement(task: TaskItem): HTMLElement {
     if (id) invoke("remove_task", { id });
   };
 
-  // Click icon or title to jump back to VS Code window
+  // Click icon or title: open external URL (e.g. GitHub Actions log) if present, else focus VS Code
   const focusTrigger = () => {
+    const url = el.dataset.url?.trim();
+    if (url) {
+      invoke("open_external_url", { url }).catch((err) => {
+        showToast(`⚠️ 打开链接失败：${String(err)}`);
+      });
+      return;
+    }
     invoke<boolean>("focus_vscode_window").then((ok) => {
       if (!ok) showToast("未找到打开的 VS Code 窗口");
     });
@@ -355,10 +378,13 @@ function updateTerraceElement(el: HTMLElement, task: TaskItem) {
   const isDone = task.status === "done";
   const isFailed = task.status === "failed";
   const isIndeterminate = !isDone && !isFailed && task.progress === null;
+  const smart = isIndeterminate
+    ? calcSmartProgress(task.startedAt, task.estimatedSecs)
+    : null;
   const pct = isDone
     ? 100
     : isIndeterminate
-    ? calcIndeterminatePct(task.startedAt)
+    ? smart!.pct
     : Math.round(task.progress ?? 0);
 
   el.classList.toggle("done", isDone);
@@ -373,14 +399,17 @@ function updateTerraceElement(el: HTMLElement, task: TaskItem) {
   el.dataset.startedAt = String(task.startedAt);
   el.dataset.status = task.status;
   el.dataset.indeterminate = isIndeterminate ? "1" : "0";
+  el.dataset.url = task.url || "";
+  el.dataset.estimatedSecs = task.estimatedSecs ? String(task.estimatedSecs) : "";
 
   const removeBtn = el.querySelector<HTMLButtonElement>(".plaque-remove")!;
   removeBtn.hidden = Boolean(task.isDemo);
 
   const titleEl = el.querySelector<HTMLElement>(".plaque-title")!;
-  if (titleEl.textContent !== task.title) {
+  const titleHint = task.url ? `${task.title}（点击在浏览器查看运行日志）` : task.title;
+  if (titleEl.textContent !== task.title || titleEl.title !== titleHint) {
     titleEl.textContent = task.title;
-    titleEl.title = task.title;
+    titleEl.title = titleHint;
   }
 
   const elapsed = formatElapsed(task.startedAt);
@@ -395,7 +424,12 @@ function updateTerraceElement(el: HTMLElement, task: TaskItem) {
     elapsedEl.hidden = true;
   } else if (isIndeterminate) {
     valueEl.textContent = elapsed;
-    elapsedEl.hidden = true;
+    if (smart?.etaText) {
+      elapsedEl.textContent = smart.etaText;
+      elapsedEl.hidden = false;
+    } else {
+      elapsedEl.hidden = true;
+    }
   } else {
     valueEl.textContent = `${pct}%`;
     elapsedEl.textContent = elapsed;
@@ -475,9 +509,20 @@ function tickRunningTimers() {
       if (!started) return;
       const elapsed = formatElapsed(started, nowSec);
       if (el.dataset.indeterminate === "1") {
+        const est = Number(el.dataset.estimatedSecs || 0) || null;
+        const smart = calcSmartProgress(started, est, nowSec);
         const valEl = el.querySelector<HTMLElement>(".plaque-value");
         if (valEl) valEl.textContent = elapsed;
-        el.style.setProperty("--p", `${calcIndeterminatePct(started, nowSec)}%`);
+        const etaEl = el.querySelector<HTMLElement>(".plaque-elapsed");
+        if (etaEl) {
+          if (smart.etaText) {
+            etaEl.textContent = smart.etaText;
+            etaEl.hidden = false;
+          } else {
+            etaEl.hidden = true;
+          }
+        }
+        el.style.setProperty("--p", `${smart.pct}%`);
       } else {
         const elEl = el.querySelector<HTMLElement>(".plaque-elapsed");
         if (elEl) elEl.textContent = elapsed;
@@ -487,6 +532,11 @@ function tickRunningTimers() {
 
 function syncSettingsDrawer(snap: AppSnapshot) {
   $<HTMLInputElement>("#toggle-sound").checked = snap.settings.soundEnabled;
+  const volVal = snap.settings.soundVolume ?? 80;
+  $<HTMLInputElement>("#range-sound-volume").value = String(volVal);
+  $("#label-sound-volume").textContent = `${volVal}%`;
+  $<HTMLSelectElement>("#select-sound-style").value =
+    snap.settings.soundStyle || "8bit";
   $<HTMLInputElement>("#toggle-autostart").checked = snap.settings.autoStart;
 
   const dismissSelect = $<HTMLSelectElement>("#select-dismiss");
@@ -1176,7 +1226,33 @@ async function init() {
     const next = structuredClone(currentSnapshot.settings);
     next.soundEnabled = (e.target as HTMLInputElement).checked;
     invoke("update_settings", { settings: next });
-    if (next.soundEnabled) playVictoryChime(false);
+    if (next.soundEnabled) playCurrentVictory(false);
+  };
+
+  $("#range-sound-volume").oninput = (e) => {
+    const v = Number((e.target as HTMLInputElement).value);
+    $("#label-sound-volume").textContent = `${v}%`;
+  };
+  $("#range-sound-volume").onchange = (e) => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.settings);
+    next.soundVolume = Number((e.target as HTMLInputElement).value);
+    invoke("update_settings", { settings: next });
+    playVictoryChime(false, next.soundVolume, (next.soundStyle || "8bit") as SoundStyle);
+  };
+
+  $("#select-sound-style").onchange = (e) => {
+    if (!currentSnapshot) return;
+    const next = structuredClone(currentSnapshot.settings);
+    next.soundStyle = (e.target as HTMLSelectElement).value as SoundStyle;
+    invoke("update_settings", { settings: next });
+    playVictoryChime(false, next.soundVolume ?? 80, next.soundStyle);
+  };
+
+  $("#btn-test-sound").onclick = () => {
+    const vol = Number($<HTMLInputElement>("#range-sound-volume").value);
+    const style = $<HTMLSelectElement>("#select-sound-style").value as SoundStyle;
+    playVictoryChime(true, vol, style);
   };
 
   $("#toggle-autostart").onchange = (e) => {
@@ -1265,7 +1341,7 @@ async function init() {
     const ev = event.payload;
     if (ev.failed) {
       if (currentSnapshot?.settings.soundEnabled) {
-        playFailureTone();
+        playCurrentFailure();
       }
       if (ev.action !== "none") {
         showToast(`⚠️ ${ev.title}（${ev.sourceApp}）执行失败`, 4600);
@@ -1275,7 +1351,7 @@ async function init() {
 
     launchConfetti();
     if (currentSnapshot?.settings.soundEnabled) {
-      playVictoryChime(ev.allDone);
+      playCurrentVictory(ev.allDone);
     }
     if (ev.action !== "none") {
       showToast(`🎉 ${ev.title}（${ev.sourceApp}）已抵达终点！`, 4200);
