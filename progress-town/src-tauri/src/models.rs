@@ -115,7 +115,7 @@ fn default_min_duration_secs() -> u64 {
 }
 
 fn default_update_url() -> String {
-    "https://api.github.com/repos/sunshineBoy-code/progress-town/releases/latest".to_string()
+    "https://api.github.com/repos/sunshineBoy-code/nekopost/releases/latest".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

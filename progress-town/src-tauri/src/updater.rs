@@ -10,7 +10,7 @@ use tauri::AppHandle;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 pub const DEFAULT_UPDATE_URL: &str =
-    "https://api.github.com/repos/sunshineBoy-code/progress-town/releases/latest";
+    "https://api.github.com/repos/sunshineBoy-code/nekopost/releases/latest";
 
 pub const EMBEDDED_CHANGELOG: &str = include_str!("../../CHANGELOG.md");
 
