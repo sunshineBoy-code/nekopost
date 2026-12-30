@@ -46,16 +46,13 @@ function renderMini(snap: AppSnapshot) {
 
   // Update mini header IDE status pill
   const idePill = $("#mini-ide-status");
-  const online = (snap.connectedIdes || []).map((c) => c.name);
-  if (online.length > 0) {
+  const vsOnline = (snap.connectedIdes || []).some((c) => c.name === "VS Code");
+  if (vsOnline) {
     idePill.classList.add("online");
-    idePill.textContent =
-      online.length === 2
-        ? "● 双 IDE 在线"
-        : `● ${online[0] === "IntelliJ IDEA" ? "IDEA" : online[0]} 在线`;
+    idePill.textContent = "● VS Code 在线";
   } else {
     idePill.classList.remove("online");
-    idePill.textContent = "等待 IDE";
+    idePill.textContent = "等待 VS Code";
   }
 
   // Update rooftop garden buildings only when lit state changes

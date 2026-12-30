@@ -156,7 +156,6 @@ impl Default for AppSettings {
 
         let mut enabled_ides = HashMap::new();
         enabled_ides.insert("VS Code".to_string(), true);
-        enabled_ides.insert("IntelliJ IDEA".to_string(), true);
 
         Self {
             enabled_categories,

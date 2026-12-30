@@ -800,6 +800,10 @@ input[role="switch"]:checked::after {
   gap: 8px;
 }
 
+.ide-list.single-col {
+  grid-template-columns: 1fr;
+}
+
 .ide-item {
   display: flex;
   align-items: center;

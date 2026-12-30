@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/assets/码猫驿站-LOGO.png" width="108" height="108" alt="码猫驿站 LOGO" />
   <h1>码猫驿站 (NekoPost)</h1>
-  <p>专为 <strong>VS Code &amp; IntelliJ IDEA</strong> 打造的 Windows 16-bit 像素风开发进度伴侣</p>
+  <p>专为 <strong>VS Code</strong> 打造的 Windows 16-bit 像素风开发进度伴侣</p>
 
   <p>
     <img src="https://img.shields.io/badge/version-v0.0.1-23825c?style=flat-square" alt="Version" />
@@ -17,18 +17,18 @@
 
 ## 界面预览
 
-| 主界面 · 赛跑中 | 双 IDE 同台构建竞速 |
+| 主界面 · 赛跑中 | 全部完成 · 星空夜景庆祝 |
 | :---: | :---: |
-| ![比赛中](docs/assets/01-IDE版-比赛中.png) | ![双IDE同时构建](docs/assets/04-IDE版-双IDE同时构建.png) |
+| ![比赛中](docs/assets/01-IDE版-比赛中.png) | ![任务完成](docs/assets/03-IDE版-任务完成.png) |
 
-| 右下角 · 屋顶花园迷你模式 | 全部完成 · 星空夜景庆祝 |
-| :---: | :---: |
-| ![迷你模式](docs/assets/02-IDE版-迷你模式.png) | ![任务完成](docs/assets/03-IDE版-任务完成.png) |
+| 右下角 · 屋顶花园迷你模式 |
+| :---: |
+| ![迷你模式](docs/assets/02-IDE版-迷你模式.png) |
 
 ## 核心特性
 
-- **开箱即用 · 单 IDE 即刻生效**：打开 VS Code 或 IntelliJ IDEA 任意一个即自动连接，零配置捕获常见构建/测试/依赖子进程；设置内提供 **「一键安装 VS Code 增强扩展」**。
-- **5 条 IDE 专属赛道 + 双 IDE 视觉区分**：编译构建（VS Code 天蓝 `VS` / IDEA 洋红 `IJ`）、运行测试、依赖同步、索引检查、终端长任务，双 IDE 同台构建一目了然。
+- **开箱即用 · 专为 VS Code 打造**：打开 VS Code 即自动连接，零配置捕获常见构建/测试/依赖子进程；设置内提供 **「一键安装 VS Code 增强扩展」**（支持 Tasks + Shell Integration 终端捕获、百分比解析与 `dev/watch` 服务就绪自动冲线）。
+- **5 条开发专属赛道**：编译构建、运行测试、依赖同步、索引检查、终端长任务，清晰展示项目名、实时耗时与阶段摘要。
 - **16-bit 像素梯田日夜双场景**：全部完成后自动切入星空弯月夜景并保留庆祝画面，直到发起新任务或手动关闭。
 - **屋顶花园迷你模式**：自带像素小树/风车屋顶花园，通过 Win32 `SPI_GETWORKAREA` 精准避开任务栏并记住拖拽位置。
 - **今日开发战报 & 全方位提醒**：点击底部「🏆 今日完成」查看今日统计与耗时记录；支持 8-bit 胜利/失败提示音、Windows 原生 Toast 通知、飞书/钉钉 Webhook 与自动休眠。
@@ -47,8 +47,7 @@ nekopost/
 ├── progress-town/              # Tauri v2 桌面端源码
 │   ├── src/                    # TypeScript + CSS 前端（主界面与迷你模式）
 │   ├── src-tauri/              # Rust 状态引擎、零配置进程检测、自动更新
-│   ├── vscode-extension/       # 零依赖 VS Code 伴侣扩展（已内嵌支持一键安装）
-│   └── idea-plugin/            # IntelliJ IDEA Kotlin 伴侣插件
+│   └── vscode-extension/       # 零依赖 VS Code 伴侣扩展（已内嵌支持一键安装）
 ├── CHANGELOG.md                # 中文更新日志
 ├── LICENSE                     # MIT 开源协议
 └── README.md

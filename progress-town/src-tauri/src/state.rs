@@ -78,9 +78,10 @@ impl AppState {
                         .entry(key.to_string())
                         .or_insert(true);
                 }
-                for ide in ["VS Code", "IntelliJ IDEA"] {
-                    settings.enabled_ides.entry(ide.to_string()).or_insert(true);
-                }
+                settings
+                    .enabled_ides
+                    .entry("VS Code".to_string())
+                    .or_insert(true);
                 if saved.date == today {
                     completed_today = saved.completed_today;
                     failed_today = saved.failed_today;
@@ -248,7 +249,7 @@ impl AppState {
         let is_failed = input.status == TaskStatus::Failed;
         let mut newly_finished = false;
 
-        if input.source_app == "VS Code" || input.source_app == "IntelliJ IDEA" {
+        if input.source_app == "VS Code" {
             let entry = state
                 .ide_heartbeats
                 .entry(input.source_app.clone())

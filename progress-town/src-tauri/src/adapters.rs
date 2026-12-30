@@ -211,7 +211,6 @@ fn start_system_and_ide_worker(app: AppHandle, state: Arc<AppState>) {
 fn identify_ide_exe(exe_lower: &str) -> Option<&'static str> {
     match exe_lower {
         "code.exe" | "code - insiders.exe" => Some("VS Code"),
-        "idea64.exe" | "idea.exe" => Some("IntelliJ IDEA"),
         _ => None,
     }
 }
@@ -225,8 +224,6 @@ fn classify_ide_subprocess(
         exe_lower,
         "code.exe"
             | "code - insiders.exe"
-            | "idea64.exe"
-            | "idea.exe"
             | "conhost.exe"
             | "cmd.exe"
             | "powershell.exe"
@@ -235,8 +232,6 @@ fn classify_ide_subprocess(
             | "sh.exe"
             | "git.exe"
             | "rg.exe"
-            | "fsnotifier.exe"
-            | "jcef_helper.exe"
             | "winpty-agent.exe"
             | "openconsole.exe"
     ) {

@@ -103,16 +103,13 @@ function render(snap: AppSnapshot) {
       (snap.connectedIdes || []).map((c) => [c.name, c])
     );
     const vsInfo = connectedMap.get("VS Code");
-    const ijInfo = connectedMap.get("IntelliJ IDEA");
-    const onlineList = [vsInfo, ijInfo].filter(Boolean);
-    const hasAnyOnline = onlineList.length > 0;
 
     if (!terracesEl.querySelector(".empty-village")) {
       terracesEl.innerHTML = `
         <div class="empty-village">
           <div id="standby-icon" style="font-size:30px">🏡</div>
-          <h3 id="standby-title">码猫驿站已就绪 · 等待 IDE 启动</h3>
-          <p id="standby-desc">打开 VS Code 或 IntelliJ IDEA 任意一个即可自动连接，开始编译、测试或依赖同步时信使会自动出发。</p>
+          <h3 id="standby-title">码猫驿站已就绪 · 等待 VS Code 启动</h3>
+          <p id="standby-desc">打开 VS Code 即可自动连接，开始编译、测试或依赖同步时信使会自动出发。</p>
           <div id="standby-ides" class="standby-ides"></div>
           <div class="standby-actions">
             <button id="btn-empty-settings" class="primary-btn">插件增强与设置</button>
@@ -129,27 +126,18 @@ function render(snap: AppSnapshot) {
     const descEl = document.getElementById("standby-desc");
     const idesEl = document.getElementById("standby-ides");
     if (titleEl && descEl && idesEl) {
-      if (hasAnyOnline) {
-        const names = onlineList.map((i) => i!.name).join(" & ");
-        titleEl.textContent = `已连接 ${names} · 随时待命`;
+      if (vsInfo) {
+        const proj =
+          vsInfo.projects.length > 0 ? ` · ${vsInfo.projects.length} 项目` : "";
+        titleEl.textContent = "已连接 VS Code · 随时待命";
         descEl.textContent =
           "监听已生效！现在运行编译构建、单元测试、依赖同步或终端长命令，小信使会自动出发奔跑。";
-        idesEl.innerHTML = onlineList
-          .map((info) => {
-            const proj =
-              info!.projects.length > 0
-                ? ` · ${info!.projects.length} 项目`
-                : "";
-            return `<span class="standby-pill online">● ${escapeHtml(info!.name)} 在线${escapeHtml(proj)}</span>`;
-          })
-          .join("");
+        idesEl.innerHTML = `<span class="standby-pill online">● VS Code 在线${escapeHtml(proj)}</span>`;
       } else {
-        titleEl.textContent = "码猫驿站已就绪 · 等待 IDE 启动";
+        titleEl.textContent = "码猫驿站已就绪 · 等待 VS Code 启动";
         descEl.textContent =
-          "打开 VS Code 或 IntelliJ IDEA 任意一个即可自动连接（无需同时打开两个）。";
-        idesEl.innerHTML = `
-          <span class="standby-pill">○ 打开 VS Code 或 IntelliJ IDEA 自动生效</span>
-        `;
+          "打开 VS Code 即可自动连接并实时捕获构建与终端任务。";
+        idesEl.innerHTML = `<span class="standby-pill">○ 打开 VS Code 自动生效</span>`;
       }
     }
   } else {
@@ -387,7 +375,7 @@ function syncSettingsDrawer(snap: AppSnapshot) {
 
   const catContainer = $("#category-switches");
   const ideContainer = $("#ide-switches");
-  const ides = ["VS Code", "IntelliJ IDEA"];
+  const ides = ["VS Code"];
 
   if (!settingsListsInitialized) {
     settingsListsInitialized = true;
